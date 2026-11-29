@@ -19,14 +19,14 @@ import java.net.URL
  *     "versionCode": 400,
  *     "switch": false
  *   },
- *   "splashIntervalMs": 3600000       // 回前台补开屏的最小间隔；不写则用宿主本地配置，0 表示不限制
+ *   "splashIntervalMins": 6          // 回前台补开屏的最小间隔（分钟）；不写则用宿主本地配置，0 表示不限制
  * }
  * ```
  *
  * - 当前 App 的 versionCode == versionSwitch.versionCode：按 versionSwitch.switch 决定；
  * - 其它情况：按 adswitch 决定，缺省视为 true；
  * - 老版本客户端只认 adswitch，永远不会被 versionSwitch 影响；
- * - splashIntervalMs 用于覆盖宿主配置的回前台补开屏间隔，最长按 24 小时处理。
+ * - splashIntervalMins 用于覆盖宿主配置的回前台补开屏间隔（单位分钟，最长按 24 小时处理）。
  *
  * 请求失败或超时也按 true 处理，避免服务不可用时广告全部消失。
  */
@@ -38,11 +38,13 @@ internal object AdSwitch {
     /** 开关缓存时间：长时间运行的应用可定期刷新，无需重启 */
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
 
-    /** 服务端下发的「回前台补开屏」间隔字段名 */
-    private const val KEY_SPLASH_INTERVAL = "splashIntervalMs"
+    /** 服务端下发的「回前台补开屏」间隔字段名，单位分钟 */
+    private const val KEY_SPLASH_INTERVAL_MINS = "splashIntervalMins"
 
     /** 服务端可配置的间隔上限：24 小时，避免配错导致开屏长期不出现 */
-    private const val MAX_SPLASH_INTERVAL_MS = 24 * 60 * 60 * 1000L
+    private const val MAX_SPLASH_INTERVAL_MINS = 24 * 60L
+
+    private const val MS_PER_MINUTE = 60_000L
 
     @Volatile
     private var enabled = true
@@ -150,23 +152,23 @@ internal object AdSwitch {
 
     /**
      * 解析整份配置：广告开关 + 可选的「回前台补开屏」间隔。
-     * splashIntervalMs 缺省或为负数视为未配置；0 表示不限制；超过上限按上限处理。
+     * splashIntervalMins 单位为分钟，缺省或为负数视为未配置；0 表示不限制；超过上限按上限处理。
      */
     private fun parseConfig(json: JSONObject): SwitchResult {
         val enabled = resolveEnabled(json)
-        val raw = json.optLong(KEY_SPLASH_INTERVAL, -1L)
-        val interval = when {
-            raw < 0L -> null
-            raw > MAX_SPLASH_INTERVAL_MS -> {
-                AdLog.w("服务端 $KEY_SPLASH_INTERVAL=$raw 超过上限，按 $MAX_SPLASH_INTERVAL_MS 处理")
-                MAX_SPLASH_INTERVAL_MS
+        val rawMins = json.optLong(KEY_SPLASH_INTERVAL_MINS, -1L)
+        val intervalMs = when {
+            rawMins < 0L -> null
+            rawMins > MAX_SPLASH_INTERVAL_MINS -> {
+                AdLog.w("服务端 $KEY_SPLASH_INTERVAL_MINS=$rawMins 超过上限，按 $MAX_SPLASH_INTERVAL_MINS 分钟处理")
+                MAX_SPLASH_INTERVAL_MINS * MS_PER_MINUTE
             }
-            else -> raw
+            else -> rawMins * MS_PER_MINUTE
         }
-        if (interval != null) {
-            AdLog.d("服务端 $KEY_SPLASH_INTERVAL=$interval")
+        if (intervalMs != null) {
+            AdLog.d("服务端 $KEY_SPLASH_INTERVAL_MINS=${intervalMs / MS_PER_MINUTE} 分钟（${intervalMs}ms）")
         }
-        return SwitchResult(enabled, interval)
+        return SwitchResult(enabled, intervalMs)
     }
 
     /**

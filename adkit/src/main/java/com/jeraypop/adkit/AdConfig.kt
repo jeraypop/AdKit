@@ -24,7 +24,7 @@ data class AdConfig @JvmOverloads constructor(
     val nextActivity: Class<out Activity>? = null,
     /**
      * 两次开屏之间的最小间隔（毫秒），用于「从后台回到前台补开屏」的频控。
-     * 这是本地兜底值：服务端 [adSwitchUrl] JSON 里的 splashIntervalMs 会覆盖它（0 表示不限制）。
+     * 这是本地兜底值：服务端 [adSwitchUrl] JSON 里的 splashIntervalMins（分钟，0 表示不限制）会覆盖它。
      */
     val splashIntervalMs: Long = 30_000L,
     /** 广告总开关地址；宿主可配置，不传时使用 [DEFAULT_AD_SWITCH_URL] */
