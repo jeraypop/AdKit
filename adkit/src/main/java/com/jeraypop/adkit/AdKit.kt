@@ -278,9 +278,9 @@ object AdKit {
         context.startActivity(intent)
     }
 
-    /** 距上次真正展示开屏还不到 [AdConfig.splashIntervalMs] 时返回 true */
+    /** 距上次真正展示开屏还不到配置的间隔时返回 true（服务端可覆盖本地间隔） */
     private fun isInSplashInterval(config: AdConfig): Boolean {
-        val interval = config.splashIntervalMs
+        val interval = AdSwitch.splashIntervalMs(config.splashIntervalMs)
         if (interval <= 0L || lastSplashShownAt == 0L) return false
 
         val elapsed = SystemClock.elapsedRealtime() - lastSplashShownAt

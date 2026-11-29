@@ -18,13 +18,15 @@ import java.net.URL
  *   "versionSwitch": {                // 版本开关：只有命中 versionCode 的版本才生效
  *     "versionCode": 400,
  *     "switch": false
- *   }
+ *   },
+ *   "splashIntervalMs": 3600000       // 回前台补开屏的最小间隔；不写则用宿主本地配置，0 表示不限制
  * }
  * ```
  *
  * - 当前 App 的 versionCode == versionSwitch.versionCode：按 versionSwitch.switch 决定；
  * - 其它情况：按 adswitch 决定，缺省视为 true；
- * - 老版本客户端只认 adswitch，永远不会被 versionSwitch 影响。
+ * - 老版本客户端只认 adswitch，永远不会被 versionSwitch 影响；
+ * - splashIntervalMs 用于覆盖宿主配置的回前台补开屏间隔，最长按 24 小时处理。
  *
  * 请求失败或超时也按 true 处理，避免服务不可用时广告全部消失。
  */
@@ -36,8 +38,18 @@ internal object AdSwitch {
     /** 开关缓存时间：长时间运行的应用可定期刷新，无需重启 */
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
 
+    /** 服务端下发的「回前台补开屏」间隔字段名 */
+    private const val KEY_SPLASH_INTERVAL = "splashIntervalMs"
+
+    /** 服务端可配置的间隔上限：24 小时，避免配错导致开屏长期不出现 */
+    private const val MAX_SPLASH_INTERVAL_MS = 24 * 60 * 60 * 1000L
+
     @Volatile
     private var enabled = true
+
+    /** 服务端下发的开屏间隔；null 表示服务端没配，用宿主本地值 */
+    @Volatile
+    private var splashIntervalOverrideMs: Long? = null
 
     @Volatile
     private var resolved = false
@@ -83,6 +95,17 @@ internal object AdSwitch {
 
     fun isResolved(): Boolean = resolved
 
+    /** 该次拉取解析出的配置：开关 + 服务端开屏间隔（null 表示没配） */
+    private data class SwitchResult(
+        val enabled: Boolean,
+        val splashIntervalMs: Long?
+    )
+
+    /**
+     * 当前生效的「回前台补开屏」间隔：服务端下发了就用服务端值，否则用宿主本地配置。
+     */
+    fun splashIntervalMs(defaultMs: Long): Long = splashIntervalOverrideMs ?: defaultMs
+
     /**
      * 拉取开关。同一 url 在缓存有效期（10 分钟）内只请求一次；失败时保持默认开启。
      * 只应在隐私政策同意后调用。
@@ -99,7 +122,7 @@ internal object AdSwitch {
 
         Thread({
             AdLog.d("开始请求广告开关：$target")
-            var result = true
+            var result = SwitchResult(enabled = true, splashIntervalMs = null)
             try {
                 val connection = (URL(target).openConnection() as HttpURLConnection).apply {
                     connectTimeout = CONNECT_TIMEOUT_MS
@@ -111,7 +134,7 @@ internal object AdSwitch {
                     val code = connection.responseCode
                     if (code in 200..299) {
                         val body = connection.inputStream.bufferedReader().use { it.readText() }
-                        result = resolveEnabled(JSONObject(body))
+                        result = parseConfig(JSONObject(body))
                     } else {
                         AdLog.w("广告开关请求失败 httpCode=$code")
                     }
@@ -123,6 +146,27 @@ internal object AdSwitch {
             }
             resolve(result)
         }, "adkit-ad-switch").start()
+    }
+
+    /**
+     * 解析整份配置：广告开关 + 可选的「回前台补开屏」间隔。
+     * splashIntervalMs 缺省或为负数视为未配置；0 表示不限制；超过上限按上限处理。
+     */
+    private fun parseConfig(json: JSONObject): SwitchResult {
+        val enabled = resolveEnabled(json)
+        val raw = json.optLong(KEY_SPLASH_INTERVAL, -1L)
+        val interval = when {
+            raw < 0L -> null
+            raw > MAX_SPLASH_INTERVAL_MS -> {
+                AdLog.w("服务端 $KEY_SPLASH_INTERVAL=$raw 超过上限，按 $MAX_SPLASH_INTERVAL_MS 处理")
+                MAX_SPLASH_INTERVAL_MS
+            }
+            else -> raw
+        }
+        if (interval != null) {
+            AdLog.d("服务端 $KEY_SPLASH_INTERVAL=$interval")
+        }
+        return SwitchResult(enabled, interval)
     }
 
     /**
@@ -148,12 +192,15 @@ internal object AdSwitch {
         return effective
     }
 
-    private fun resolve(value: Boolean) {
+    private fun resolve(result: SwitchResult) {
+        val value = result.enabled
         val listeners = synchronized(this) {
             enabled = value
             resolved = true
             fetching = false
             lastResolvedAt = System.currentTimeMillis()
+            // 请求失败时 result.splashIntervalMs 为 null：保留上一次的服务端值，不清空
+            result.splashIntervalMs?.let { splashIntervalOverrideMs = it }
             val copy = waiters.toList()
             waiters.clear()
             copy
