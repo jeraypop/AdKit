@@ -112,10 +112,17 @@ internal object AdLoaders {
         }
 
         val density = activity.resources.displayMetrics.density
-        val slot = AdSlot.Builder()
-            .setCodeId(adId)
-            .setImageAcceptedSize((320 * density).toInt(), (150 * density).toInt())
-            .build()
+        val slotBuilder = AdSlot.Builder().setCodeId(adId)
+        val bannerHeightDp = AdKit.currentConfig()?.bannerHeightDp ?: 0f
+        if (bannerHeightDp > 0f) {
+            // 宿主配置了 Banner 高度：按「宽度 x 指定高度」请求模板广告，避免默认尺寸过高
+            val widthPx = container.width.takeIf { it > 0 }
+                ?: activity.resources.displayMetrics.widthPixels
+            slotBuilder.setExpressViewAcceptedSize(widthPx / density, bannerHeightDp)
+        } else {
+            slotBuilder.setImageAcceptedSize((320 * density).toInt(), (150 * density).toInt())
+        }
+        val slot = slotBuilder.build()
 
         native.loadBannerExpressAd(slot, object : TTAdNative.NativeExpressAdListener {
             override fun onError(code: Int, message: String?) {

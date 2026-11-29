@@ -28,7 +28,13 @@ data class AdConfig @JvmOverloads constructor(
      */
     val splashIntervalMs: Long = 30_000L,
     /** 广告总开关地址；宿主可配置，不传时使用 [DEFAULT_AD_SWITCH_URL] */
-    val adSwitchUrl: String = DEFAULT_AD_SWITCH_URL
+    val adSwitchUrl: String = DEFAULT_AD_SWITCH_URL,
+    /**
+     * Banner 期望高度（dp），默认 85；
+     * 按「宽度 x 该高度」请求模板 Banner，用于把 Banner 限制在指定高度显示；
+     * 传 0 或负数表示不限制，使用 SDK 默认尺寸。
+     */
+    val bannerHeightDp: Float = 85f
 ) {
     companion object {
         const val DEFAULT_AD_SWITCH_URL =
