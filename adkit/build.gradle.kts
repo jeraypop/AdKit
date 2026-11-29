@@ -2,18 +2,18 @@ import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.publish.tasks.GenerateModuleMetadata
 
 plugins {
-    id("com.android.library")
-    id("org.jetbrains.kotlin.android")
+    // AGP 9 已内置 Kotlin 支持，不再需要 org.jetbrains.kotlin.android 插件
+    alias(libs.plugins.android.library)
     id("maven-publish")
 }
 
 // JitPack / mavenLocal 统一坐标：com.github.jeraypop:AdKit
 group = "com.github.jeraypop"
-version = "1.0.9"
+version = "1.0.10"
 
 android {
     namespace = "com.jeraypop.adkit"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 24
@@ -53,9 +53,9 @@ kotlin {
 dependencies {
     // 编译期只需要穿山甲 API；GDT 与 adapter 由 POM 在运行时带入
     compileOnly(files("libs/open_ad_sdk.aar"))
-    compileOnly("androidx.appcompat:appcompat:1.7.0")
-    compileOnly("androidx.recyclerview:recyclerview:1.3.2")
-    implementation("androidx.annotation:annotation:1.9.1")
+    compileOnly(libs.androidx.appcompat)
+    compileOnly(libs.androidx.recyclerview)
+    implementation(libs.androidx.annotation)
 }
 
 publishing {
@@ -89,9 +89,9 @@ publishing {
                     addDependency("com.github.jeraypop", "GDTSDK", project.version.toString(), "runtime")
                     addDependency("com.github.jeraypop", "mediation_gdt_adapter", project.version.toString(), "runtime")
 
-                    // 广告 SDK 运行所需的 AndroidX 依赖
-                    addDependency("androidx.appcompat", "appcompat", "1.7.0", "compile")
-                    addDependency("androidx.recyclerview", "recyclerview", "1.3.2", "compile")
+                    // 广告 SDK 运行所需的 AndroidX 依赖（版本与 FunRotation 对齐）
+                    addDependency("androidx.appcompat", "appcompat", libs.versions.appcompat.get(), "compile")
+                    addDependency("androidx.recyclerview", "recyclerview", libs.versions.recyclerview.get(), "compile")
                 }
             }
         }

@@ -1,5 +1,7 @@
 package com.jeraypop.adkit
 
+import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
@@ -7,8 +9,23 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 广告总开关：从服务端 JSON 读取 adswitch。
- * 约定格式：{"adswitch": true/false}，缺省视为 true。
+ * 广告总开关：从服务端 JSON 读取开关配置。
+ *
+ * 两种写法可以共存：
+ * ```
+ * {
+ *   "adswitch": true,                 // 全局总开关：所有版本都读它
+ *   "versionSwitch": {                // 版本开关：只有命中 versionCode 的版本才生效
+ *     "versionCode": 400,
+ *     "switch": false
+ *   }
+ * }
+ * ```
+ *
+ * - 当前 App 的 versionCode == versionSwitch.versionCode：按 versionSwitch.switch 决定；
+ * - 其它情况：按 adswitch 决定，缺省视为 true；
+ * - 老版本客户端只认 adswitch，永远不会被 versionSwitch 影响。
+ *
  * 请求失败或超时也按 true 处理，避免服务不可用时广告全部消失。
  */
 internal object AdSwitch {
@@ -31,9 +48,36 @@ internal object AdSwitch {
     @Volatile
     private var lastResolvedAt = 0L
 
+    /** 宿主 App 的 versionCode，用于 versionSwitch 判断；未设置时视为 -1 */
+    @Volatile
+    private var appVersionCode = -1L
+
     private var fetchedUrl: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val waiters = mutableListOf<(Boolean) -> Unit>()
+
+    /**
+     * 由 AdKit.setup 传入宿主 Context，库内自己读取 versionCode，
+     * 宿主不需要额外传版本号。必须在第一次 fetch 之前调用。
+     */
+    fun attach(context: Context) {
+        if (appVersionCode >= 0) return
+
+        val appContext = context.applicationContext
+
+        appVersionCode = runCatching {
+            val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        }.getOrDefault(-1L)
+
+        AdLog.d("宿主 versionCode=$appVersionCode")
+    }
 
     fun isEnabled(): Boolean = enabled
 
@@ -67,7 +111,7 @@ internal object AdSwitch {
                     val code = connection.responseCode
                     if (code in 200..299) {
                         val body = connection.inputStream.bufferedReader().use { it.readText() }
-                        result = JSONObject(body).optBoolean("adswitch", true)
+                        result = resolveEnabled(JSONObject(body))
                     } else {
                         AdLog.w("广告开关请求失败 httpCode=$code")
                     }
@@ -81,6 +125,29 @@ internal object AdSwitch {
         }, "adkit-ad-switch").start()
     }
 
+    /**
+     * 计算本次生效的开关值：
+     * - 版本号命中 versionSwitch.versionCode → 用 versionSwitch.switch；
+     * - 否则用全局 adswitch（缺省 true）。
+     */
+    private fun resolveEnabled(json: JSONObject): Boolean {
+        val globalEnabled = json.optBoolean("adswitch", true)
+        val versionSwitch = json.optJSONObject("versionSwitch")
+            ?: return globalEnabled
+
+        val targetVersionCode = versionSwitch.optLong("versionCode", -1L)
+
+        if (targetVersionCode < 0 || targetVersionCode != appVersionCode) {
+            AdLog.d("versionSwitch 未命中（当前 $appVersionCode，目标 $targetVersionCode），使用 adswitch=$globalEnabled")
+            return globalEnabled
+        }
+
+        val effective = versionSwitch.optBoolean("switch", globalEnabled)
+        AdLog.d("versionSwitch 命中 versionCode=$targetVersionCode switch=$effective")
+
+        return effective
+    }
+
     private fun resolve(value: Boolean) {
         val listeners = synchronized(this) {
             enabled = value
@@ -91,7 +158,7 @@ internal object AdSwitch {
             waiters.clear()
             copy
         }
-        AdLog.d("广告开关 adswitch=$value（等待中 ${listeners.size} 个）")
+        AdLog.d("广告开关 enabled=$value appVersionCode=$appVersionCode（等待中 ${listeners.size} 个）")
         if (listeners.isNotEmpty()) {
             mainHandler.post {
                 AdLog.d("唤醒等待中的 await，enabled=$value")

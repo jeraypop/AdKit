@@ -51,6 +51,9 @@ object AdKit {
 
     @JvmStatic
     fun setup(context: Context, config: AdConfig, privacyChecker: PrivacyChecker) {
+        // 版本开关依赖宿主 versionCode，由库自己从包信息读取
+        AdSwitch.attach(context)
+
         this.config = config
         this.privacyChecker = privacyChecker
         AdLog.d("setup appId=${config.appId} appName=${config.appName}")
