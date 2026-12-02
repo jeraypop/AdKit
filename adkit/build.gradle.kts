@@ -9,7 +9,7 @@ plugins {
 
 // JitPack / mavenLocal 统一坐标：com.github.jeraypop:AdKit
 group = "com.github.jeraypop"
-version = "1.0.13"
+version = "1.0.14"
 
 android {
     namespace = "com.jeraypop.adkit"
@@ -56,6 +56,8 @@ dependencies {
     compileOnly(libs.androidx.appcompat)
     compileOnly(libs.androidx.recyclerview)
     implementation(libs.androidx.annotation)
+    // 系统启动页接管（setKeepOnScreenCondition），运行时必须存在
+    implementation(libs.androidx.core.splashscreen)
 }
 
 publishing {
@@ -92,6 +94,7 @@ publishing {
                     // 广告 SDK 运行所需的 AndroidX 依赖（版本与 FunRotation 对齐）
                     addDependency("androidx.appcompat", "appcompat", libs.versions.appcompat.get(), "compile")
                     addDependency("androidx.recyclerview", "recyclerview", libs.versions.recyclerview.get(), "compile")
+                    addDependency("androidx.core", "core-splashscreen", libs.versions.splashscreen.get(), "compile")
                 }
             }
         }

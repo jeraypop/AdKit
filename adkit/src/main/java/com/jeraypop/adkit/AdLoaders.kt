@@ -1,12 +1,15 @@
-package com.jeraypop.adkit
+﻿package com.jeraypop.adkit
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewParent
 import android.widget.FrameLayout
 import com.bytedance.sdk.openadsdk.AdSlot
 import com.bytedance.sdk.openadsdk.TTAdConstant
@@ -35,6 +38,9 @@ internal object AdLoaders {
 
     // Banner 去重、节流与失败重试（库内统一处理，接入方无需适配）
     private const val BANNER_REQUEST_INTERVAL = 10_000L
+    /** 穿山甲后台代码位限定的 Banner 创意尺寸 300x45，请求时按设计尺寸传 */
+    private const val BANNER_ASPECT_WIDTH = 300f
+    private const val BANNER_ASPECT_HEIGHT = 45f
     private val BANNER_RETRY_DELAYS = longArrayOf(3_000L, 8_000L)
     private val bannerStates = WeakHashMap<FrameLayout, BannerState>()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -112,7 +118,14 @@ internal object AdLoaders {
         }
 
         val density = activity.resources.displayMetrics.density
-        val slotBuilder = AdSlot.Builder().setCodeId(adId)
+        val slotBuilder = AdSlot.Builder()
+            .setCodeId(adId)
+            // 允许展示创意自带的关闭按钮（实测该开关无法隐藏模板自绘的 ×）
+            .setMediationAdSlot(
+                MediationAdSlot.Builder()
+                    .setAllowShowCloseBtn(true)
+                    .build()
+            )
         val bannerHeightDp = AdKit.currentConfig()?.bannerHeightDp ?: 0f
         if (bannerHeightDp > 0f) {
             // 宿主配置了 Banner 高度：按「宽度 x 指定高度」请求模板广告，避免默认尺寸过高
@@ -120,7 +133,9 @@ internal object AdLoaders {
                 ?: activity.resources.displayMetrics.widthPixels
             slotBuilder.setExpressViewAcceptedSize(widthPx / density, bannerHeightDp)
         } else {
-            slotBuilder.setImageAcceptedSize((320 * density).toInt(), (150 * density).toInt())
+            // 未指定高度：后台代码位的创意尺寸统一是 300x45，请求参数也按这个尺寸传，
+            // 让模板按设计尺寸渲染；不传会退化成 SDK 默认 150dp 画布，创意下方留一大片空白
+            slotBuilder.setExpressViewAcceptedSize(BANNER_ASPECT_WIDTH, BANNER_ASPECT_HEIGHT)
         }
         val slot = slotBuilder.build()
 
@@ -316,12 +331,113 @@ internal object AdLoaders {
         }
     }
 
+    /** 把模板广告挂到宿主容器上 */
     private fun showExpressView(container: FrameLayout, view: View?) {
         view ?: return
         (view.parent as? ViewGroup)?.removeView(view)
         container.removeAllViews()
-        container.addView(view)
         container.visibility = View.VISIBLE
+
+        // 容器初始是 gone，要等它完成一次布局才能拿到真实宽度
+        whenMeasured(container, 4) {
+            if (!container.isAttachedToWindow) return@whenMeasured
+
+            // 沿用 SDK 自带的 LayoutParams：手动指定宽高会让穿山甲重新排版，
+            // 模板右上角自带的关闭按钮会消失（实测 addView(view) 时存在，替换 LayoutParams 后不再出现）
+            container.addView(view)
+            relaxForBanner(container, view)
+            overlayHostBorder(container)
+
+            view.postDelayed({
+                relaxForBanner(container, view)
+                AdLog.d("Banner[${System.identityHashCode(container)}] 广告视图 " +
+                        "${contentWidthOf(view)}x${view.height}px，容器 ${container.width}x${container.height}px")
+            }, 300L)
+        }
+    }
+
+    /**
+     * 广告视图树里是否存在 H5 渲染层（SSWebView）。
+     * 目前广告池里基本没有这类创意（实测全部为 false），保留仅用于排查。
+     */
+    private fun hasH5Layer(view: View): Boolean {
+        if (view.javaClass.simpleName == "SSWebView") return true
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                if (hasH5Layer(view.getChildAt(i))) return true
+            }
+        }
+        return false
+    }
+
+    /** 等容器完成布局（拿到非 0 宽度）后再执行，最多重试 [retries] 次 */
+    private fun whenMeasured(container: FrameLayout, retries: Int, action: () -> Unit) {
+        container.post {
+            if (container.width > 0 || retries <= 0) action()
+            else whenMeasured(container, retries - 1, action)
+        }
+    }
+
+    /** 关掉容器、宿主祖先链和广告视图树里所有 ViewGroup 的裁剪，避免关闭按钮被内层容器切掉 */
+    private fun relaxForBanner(container: FrameLayout, view: View) {
+        var node: ViewParent? = container
+        while (node != null) {
+            if (node is ViewGroup) {
+                node.clipChildren = false
+                node.clipToPadding = false
+            }
+            node = node.parent
+        }
+        relaxClipping(view)
+    }
+
+    /** 广告视图树里所有 ViewGroup 都放开裁剪 */
+    private fun relaxClipping(view: View) {
+        if (view is ViewGroup) {
+            view.clipChildren = false
+            view.clipToPadding = false
+            for (i in 0 until view.childCount) {
+                relaxClipping(view.getChildAt(i))
+            }
+        }
+    }
+
+    /**
+     * 扩成通栏后会盖住宿主卡片的边框，这里把宿主自己的背景（只在没有实色填充时）叠到上层重绘一次，
+     * 边框就又能看见了；有实色填充的背景不敢叠，否则会把广告整个盖住。
+     */
+    private fun overlayHostBorder(container: FrameLayout) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val parent = container.parent as? ViewGroup ?: return
+        if (parent.foreground != null) return
+        val background = parent.background ?: return
+        val copy = background.constantState?.newDrawable()?.mutate() ?: return
+        if (!isStrokeOnly(copy)) return
+        parent.foreground = copy
+    }
+
+    /** 把 drawable 画到透明位图上，中心仍透明说明只有描边、可以安全叠在广告上层 */
+    private fun isStrokeOnly(drawable: Drawable): Boolean {
+        val size = 24
+        val bitmap = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        val center = bitmap.getPixel(size / 2, size / 2)
+        bitmap.recycle()
+        return center == 0
+    }
+
+    /** 取广告视图实际排版的内容宽度（仅用于日志排查） */
+    private fun contentWidthOf(view: View): Int {
+        var max = maxOf(view.width, view.measuredWidth)
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val child = view.getChildAt(i)
+                max = maxOf(max, child.right, contentWidthOf(child))
+            }
+        }
+        return max
     }
 
     fun loadReward(activity: Activity, listener: RewardAdListener?) {
@@ -557,3 +673,5 @@ internal object AdLoaders {
         bannerStates.clear()
     }
 }
+
+

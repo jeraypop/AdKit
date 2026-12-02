@@ -3,6 +3,10 @@ package com.jeraypop.adkit
 import android.app.Activity
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,17 +16,22 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.RelativeLayout
 import android.widget.TextView
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.bytedance.sdk.openadsdk.AdSlot
 import com.bytedance.sdk.openadsdk.CSJAdError
 import com.bytedance.sdk.openadsdk.CSJSplashAd
 import com.bytedance.sdk.openadsdk.TTAdNative
 import com.bytedance.sdk.openadsdk.TTAdSdk
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * AdKit 内置开屏页：白底 + 应用图标 + 右上角倒计时，
@@ -35,10 +44,41 @@ class AdSplashActivity : Activity(),
     internal companion object {
         /** 开屏结束后是否跳主页；从后台回前台补开屏时为 false */
         const val EXTRA_OPEN_HOME_AFTER = "com.jeraypop.adkit.extra_open_home_after"
+
+        /** 外网可达探测站点：任意一个 HEAD 请求成功即视为能联网 */
+        private val NET_PROBE_URLS = listOf(
+            "https://www.baidu.com",
+            "https://www.taobao.com",
+            "https://www.jd.com",
+            "https://www.qq.com"
+        )
+
+        private const val NET_PROBE_TIMEOUT_MS = 2000
     }
 
+    /**
+     * 联网失败的具体原因，判定顺序与文案对齐 XpqUtils 的 NetworkHelperFullSmart；
+     * 探测出来时倒计时已经走掉几秒，所以会重新从 5 秒开始。
+     */
+    private enum class NetStatus(val hint: String) {
+        /** 清单里缺少 INTERNET / ACCESS_NETWORK_STATE 权限 */
+        NO_PERMISSION("网络异常：清单文件中未添加网络权限"),
+
+        /** WiFi 和移动数据都没开 */
+        UNAVAILABLE("网络异常：请检查WiFi或移动数据开关是否开启"),
+
+        /** 有网络但对外请求全部失败：被防火墙或管家类软件禁止联网 */
+        BLOCKED_BY_FIREWALL("网络异常：可能被防火墙阻止，或被管家类软件禁止联网"),
+
+        /** 能拿到响应但站点不可用，多为 DNS 解析或目标站点异常 */
+        SERVER_OR_DNS_ERROR("网络异常：目标网站维护或DNS解析问题")
+    }
+
+    private lateinit var root: RelativeLayout
+    private lateinit var brandIcon: ImageView
     private lateinit var container: FrameLayout
     private lateinit var tvTitle: TextView
+    private lateinit var tvHint: TextView
 
     private var config: AdConfig? = null
     private var splashAd: CSJSplashAd? = null
@@ -53,6 +93,16 @@ class AdSplashActivity : Activity(),
     private var blockByAccessibility = false
     @Volatile
     private var adExposure = false
+
+    /** 已确认联网失败，界面转成「具体原因 + 倒计时」兜底 */
+    private var networkFailed = false
+
+    /** 系统启动页是否可以继续盖着（API 31+ 且成功接管） */
+    private var systemSplashKept = false
+
+    /** 开屏是否已经有结论（广告展示 / 无需等待），决定何时放走系统启动页 */
+    @Volatile
+    private var decided = false
 
     private var stopNext = false
     private var retryCount = 0
@@ -73,8 +123,29 @@ class AdSplashActivity : Activity(),
         }
         this.config = config
 
+        // 接管系统启动页（必须在 setContentView 之前），成功后等待阶段完全交给系统启动页
+        systemSplashKept = attachSystemSplash()
+
         setContentView(createContentView(config))
+        // 拿不到系统启动页（低版本等）才自绘品牌页；能接管时全程交给系统启动页，不再插兜底页
+        if (!systemSplashKept) showLoadingPage()
         startCountdown(config.splashUi.countdownSeconds)
+
+        // 断网（WiFi/移动数据都没开）时广告必然拉不到：直接给出具体原因，让 5 秒倒计时走完，
+        // 不再白等 SDK 超时，也不会因为拉取瞬间失败而一闪就进主页。
+        val issue = detectNetworkIssue()
+        if (issue != null) {
+            onNetworkUnavailable(issue, restartCountdown = false)
+            return
+        }
+
+        // 系统说有网时再探一次外网是否真的可达：被管家类软件单独禁止联网时系统仍报「已联网」，
+        // 但本应用对外请求会全部失败。探测与广告请求并行，谁先出结果用谁；
+        // 探测结果通常要 1~2 秒，此时倒计时已走掉几秒，所以重新从 5 秒开始。
+        probeNetworkAvailable { status ->
+            if (status != null) onNetworkUnavailable(status, restartCountdown = true)
+        }
+
         waitForSdkThenFetch()
     }
 
@@ -91,9 +162,9 @@ class AdSplashActivity : Activity(),
         }
 
         // 等广告总开关，关闭时直接进主页。
-        // 3.5s = 覆盖 AdSwitch 的 connect/read timeout（各 3s）内的绝大多数耗时：实测 GitLab raw
-        // 响应 1.0~5.2s，原先的 1.5s 经常先超时、按默认「开启」放行，导致 adswitch=false 仍弹广告。
-        AdSwitch.await(3500L) { enabled ->
+        // 1.5s：实测常用地址（api.github.com 275ms、fastly 336ms、520821.cn 342ms）都在 1s 内返回，
+        // 超过 1.5s 视为超时，按当前值（默认开启）放行，避免开屏被拖慢。
+        AdSwitch.await(1500L) { enabled ->
             if (isFinishing || isDestroyed) return@await
             if (!enabled) {
                 AdLog.d("广告开关已关闭，跳过开屏")
@@ -105,7 +176,7 @@ class AdSplashActivity : Activity(),
                 if (success) {
                     fetchSplash()
                 } else {
-                    AdLog.w("跳过开屏：TTAdSdk.start 未成功")
+                    // 网络是通的，只是 SDK 没起来：不强制等待，直接进主页
                     next()
                 }
             }
@@ -121,21 +192,25 @@ class AdSplashActivity : Activity(),
     }
 
     private fun createContentView(config: AdConfig): View {
+        // 背景/图标先不画：能接管系统启动页时，等待阶段完全交给系统启动页，避免两套图标大小位置不一致
         val root = RelativeLayout(this).apply {
             layoutParams = RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT,
                 RelativeLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(config.splashUi.backgroundColor)
         }
+        this.root = root
 
         val brandIcon = ImageView(this).apply {
+            id = View.generateViewId()
             if (config.splashUi.brandIconRes != 0) {
                 setImageResource(config.splashUi.brandIconRes)
             } else {
                 setImageDrawable(applicationInfo.loadIcon(packageManager))
             }
+            visibility = View.INVISIBLE
         }
+        this.brandIcon = brandIcon
         val brandLp = RelativeLayout.LayoutParams(dp(160f), dp(160f)).apply {
             addRule(RelativeLayout.CENTER_IN_PARENT)
         }
@@ -147,6 +222,8 @@ class AdSplashActivity : Activity(),
             gravity = Gravity.CENTER
             isEnabled = false
             text = config.splashUi.countdownSeconds.toString()
+            // 只有「广告拉不到」时才露出倒计时，正常有广告时不显示
+            visibility = View.INVISIBLE
             setOnClickListener { next() }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -162,6 +239,22 @@ class AdSplashActivity : Activity(),
             rightMargin = dp(16f)
         }
         root.addView(tvTitle, titleLp)
+
+        tvHint = TextView(this).apply {
+            setTextColor(config.splashUi.countdownTextColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        val hintLp = RelativeLayout.LayoutParams(
+            RelativeLayout.LayoutParams.WRAP_CONTENT,
+            RelativeLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            addRule(RelativeLayout.BELOW, brandIcon.id)
+            addRule(RelativeLayout.CENTER_HORIZONTAL)
+            topMargin = dp(16f)
+        }
+        root.addView(tvHint, hintLp)
 
         container = FrameLayout(this).apply {
             layoutParams = RelativeLayout.LayoutParams(
@@ -182,27 +275,184 @@ class AdSplashActivity : Activity(),
     private fun startCountdown(seconds: Int) {
         countdown = seconds
         tvTitle.text = countdown.toString()
+        handler.postDelayed(ticker, 1000L)
+    }
 
-        handler.postDelayed(object : Runnable {
-            override fun run() {
-                if (adExposure) return
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (adExposure) return
 
-                if (countdown <= 0) {
-                    handler.postDelayed({
-                        if (!adExposure) {
-                            tvTitle.isEnabled = true
-                            tvTitle.text = "进入主界面"
-                            next()
-                        }
-                    }, 300L)
-                    return
-                }
-
-                tvTitle.text = countdown.toString()
-                countdown--
-                handler.postDelayed(this, 1000L)
+            countdown--
+            if (countdown <= 0) {
+                onCountdownEnd()
+                return
             }
-        }, 1000L)
+            tvTitle.text = countdown.toString()
+            handler.postDelayed(this, 1000L)
+        }
+    }
+
+    /** 倒计时走完：有广告就交给广告自己收尾，没广告直接进主页（网络正常时不强制等待） */
+    private fun onCountdownEnd() {
+        if (adExposure) return
+        next()
+    }
+
+    /**
+     * 联网失败时的兜底：不提前进主页，露出右上角倒计时并给出具体原因，等倒计时走完再进主页。
+     * 网络正常但广告 SDK 拉取/渲染失败时不走这里，直接进主页。
+     *
+     * @param restartCountdown 探测类失败判定得比较晚（1~2 秒），需要重新从 5 秒开始倒计时
+     */
+    private fun onNetworkUnavailable(status: NetStatus, restartCountdown: Boolean) {
+        if (adExposure || networkFailed) return
+        networkFailed = true
+        AdLog.w("开屏联网异常：${status.name}")
+
+        // 回前台补开屏时主页就在后面，没必要再让用户干等
+        if (!openHomeAfter) {
+            next()
+            return
+        }
+
+        if (restartCountdown) {
+            handler.removeCallbacks(ticker)
+            countdown = config?.splashUi?.countdownSeconds ?: 5
+            tvTitle.text = countdown.toString()
+            handler.postDelayed(ticker, 1000L)
+            showFallbackHint(status.hint)
+            return
+        }
+
+        // 倒计时已走完就直接进主页
+        if (countdown <= 0) {
+            next()
+            return
+        }
+        showFallbackHint(status.hint)
+    }
+
+    private fun showFallbackHint(text: String) {
+        if (isFinishing || isDestroyed) return
+        showLoadingPage()
+        decideSplash()
+        tvHint.text = text
+        tvHint.visibility = View.VISIBLE
+        tvTitle.visibility = View.VISIBLE
+    }
+
+    /** 同步能判定的联网问题：权限缺失、WiFi/移动数据都没开；返回 null 表示需要再探外网 */
+    private fun detectNetworkIssue(): NetStatus? {
+        if (!hasNetworkPermission()) return NetStatus.NO_PERMISSION
+        if (!isNetworkAvailable()) return NetStatus.UNAVAILABLE
+        return null
+    }
+
+    /** 清单里是否声明了联网与网络状态权限（对应 XpqUtils 的 hasRequiredPermissions） */
+    private fun hasNetworkPermission(): Boolean {
+        val internet = checkSelfPermission(android.Manifest.permission.INTERNET) ==
+                PackageManager.PERMISSION_GRANTED
+        val networkState = checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE) ==
+                PackageManager.PERMISSION_GRANTED
+        return internet && networkState
+    }
+
+    /**
+     * 尝试把系统启动页（Starting Window）当作等待页留住：
+     * 系统启动页的图标尺寸/位置由系统保证，各机型一致，比自绘品牌页更统一。
+     * 低版本拿不到系统启动页，返回 false 由调用方画自绘品牌页。
+     */
+    private fun attachSystemSplash(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            AdLog.d("系统无启动页（API<31），使用自绘品牌页")
+            return false
+        }
+        return try {
+            installSplashScreen().setKeepOnScreenCondition { !decided }
+            AdLog.d("已接管系统启动页，保持到开屏有结论")
+            true
+        } catch (e: Throwable) {
+            AdLog.w("接管系统启动页失败：${e.message}")
+            false
+        }
+    }
+
+    /** 画自己的品牌页（背景色 + 图标），用在拿不到系统启动页或需要展示兜底提示时 */
+    private fun showLoadingPage() {
+        val config = config ?: return
+        root.setBackgroundColor(config.splashUi.backgroundColor)
+        brandIcon.visibility = View.VISIBLE
+    }
+
+    /** 给系统启动页一个放行的信号；keep 条件在下次绘制时才会重新求值，这里主动触发一帧 */
+    private fun decideSplash() {
+        if (decided) return
+        decided = true
+        if (!systemSplashKept) return
+        window?.decorView?.let { decor ->
+            decor.postInvalidateOnAnimation()
+            decor.invalidate()
+        }
+    }
+
+    /**
+     * 系统层网络是否可用（对应 XpqUtils 的 isNetworkAvailable）。
+     * 只用 NET_CAPABILITY_INTERNET：刚开机/刚联网时 VALIDATED 可能还没置位，用它会把好网络误判成断网。
+     */
+    private fun isNetworkAvailable(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /**
+     * 外网是否真的可达（对应 XpqUtils 的 canAccessAnyExternalSiteFastCached / checkFirewallStatus）：
+     * 并发 HEAD 几个国内站点，任意一个 2xx/3xx 即视为可联网；
+     * 拿到响应但都不正常判为站点/DNS 异常；全部连不上判为被防火墙或管家类软件拦截。
+     * 可正常联网时回调 null。
+     */
+    private fun probeNetworkAvailable(onResult: (NetStatus?) -> Unit) {
+        Thread({
+            val reachable = AtomicBoolean(false)
+            val responded = AtomicBoolean(false)
+            val latch = CountDownLatch(NET_PROBE_URLS.size)
+
+            NET_PROBE_URLS.forEach { url ->
+                Thread({
+                    try {
+                        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "HEAD"
+                            instanceFollowRedirects = false
+                            connectTimeout = NET_PROBE_TIMEOUT_MS
+                            readTimeout = NET_PROBE_TIMEOUT_MS
+                            useCaches = false
+                        }
+                        try {
+                            val code = connection.responseCode
+                            responded.set(true)
+                            if (code in 200..399) reachable.set(true)
+                        } finally {
+                            connection.disconnect()
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        latch.countDown()
+                    }
+                }, "adkit-net-probe").apply { isDaemon = true }.start()
+            }
+
+            latch.await(NET_PROBE_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS)
+            val status = when {
+                reachable.get() -> null
+                responded.get() -> NetStatus.SERVER_OR_DNS_ERROR
+                else -> NetStatus.BLOCKED_BY_FIREWALL
+            }
+            AdLog.d("开屏外网探测：${status?.name ?: "可正常联网"}")
+            handler.post {
+                if (!isFinishing && !isDestroyed) onResult(status)
+            }
+        }, "adkit-net-check").apply { isDaemon = true }.start()
     }
 
     private fun fetchSplash() {
@@ -233,32 +483,78 @@ class AdSplashActivity : Activity(),
         adNative.loadSplashAd(slot, this, 3500)
     }
 
-    private fun blockAccessibility(view: View) {
+    /**
+     * 第一道防线（对应 XpqUtils 的 TouchGuardDelegate）：
+     * 1. 虚拟设备判定：注入触摸（adb input、无障碍 dispatchGesture、Instrumentation）
+     *    的 deviceId 固定为 -1，InputDevice 为 Virtual，toolType 为 UNKNOWN；
+     *    真手指来自物理触摸屏（deviceId=7、isVirtual=false、toolType=FINGER）。该标记与时长无关；
+     * 2. 调用链判定：进程内脚本注入会留下特征帧，命中即截断。
+     *
+     * 注意不能用 MotionEvent.flags 的 0x800（FLAG_IS_ACCESSIBILITY_EVENT）判：
+     * 本机开了无障碍服务后，真手指的触摸同样带该标记，会误伤真人。
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.action) {
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_POINTER_DOWN,
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (isInjectedTouch(ev)) {
+                    // 同一签名下的 XpqUtils 宿主（含宿主自己）上报过可信点击，直接放行
+                    if (TrustedClickRegistry.isTrusted()) {
+                        return super.dispatchTouchEvent(ev)
+                    }
+                    AdLog.d("拦截虚拟设备触摸 action=${ev.action} deviceId=${ev.deviceId}")
+                    return true
+                }
+                if (ScriptTouchDetector.isEvilTraces(Throwable().stackTrace)) {
+                    AdLog.d("拦截疑似脚本触摸 action=${ev.action}")
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** 注入触摸的共同特征：没有物理设备，或来自虚拟设备，或工具类型未知 */
+    private fun isInjectedTouch(ev: MotionEvent): Boolean {
+        if (ev.deviceId <= 0) return true
+        val device = android.view.InputDevice.getDevice(ev.deviceId)
+        if (device == null || device.isVirtual) return true
+        return ev.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN
+    }
+
+    /**
+     * 第二道防线（对应 XpqUtils 第③层 onClick 兜底）：
+     * 无障碍服务调用 performAction(ACTION_CLICK) 时不产生 MotionEvent，触摸入口根本收不到，
+     * 但它在目标进程里会走 View.performAccessibilityAction → 跳转点击，栈里带这个特征帧。
+     * 这里给广告视图树挂 delegate，在该入口用同一个 ScriptTouchDetector 判定并截断。
+     */
+    private fun attachA11yGuard(view: View) {
         view.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun performAccessibilityAction(
                 host: View,
                 action: Int,
                 args: Bundle?
             ): Boolean {
-                return if (action == AccessibilityNodeInfo.ACTION_CLICK ||
+                if (action == AccessibilityNodeInfo.ACTION_CLICK ||
                     action == AccessibilityNodeInfo.ACTION_LONG_CLICK
                 ) {
-                    true
-                } else {
-                    super.performAccessibilityAction(host, action, args)
+                    // 可信上报窗口内放行（同一签名下的 XpqUtils 宿主）
+                    if (TrustedClickRegistry.isTrusted()) {
+                        AdLog.d("放行可信节点点击 host=${host.javaClass.simpleName} action=$action")
+                        return super.performAccessibilityAction(host, action, args)
+                    }
+                    if (ScriptTouchDetector.isEvilTraces(Throwable().stackTrace)) {
+                        AdLog.d("拦截无障碍节点点击 host=${host.javaClass.simpleName} action=$action")
+                        return true
+                    }
                 }
+                return super.performAccessibilityAction(host, action, args)
             }
         }
-
-        val accessibilityManager =
-            getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-        view.setOnTouchListener { v, event ->
-            if (event.action == MotionEvent.ACTION_DOWN &&
-                accessibilityManager?.isEnabled == true
-            ) {
-                v?.isClickable = false
-            }
-            false
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) attachA11yGuard(view.getChildAt(i))
         }
     }
 
@@ -279,6 +575,7 @@ class AdSplashActivity : Activity(),
             return
         }
 
+        // 网络正常但没拉到广告：不强制等待，直接进主页
         next()
     }
 
@@ -293,7 +590,6 @@ class AdSplashActivity : Activity(),
         (splashView.parent as? ViewGroup)?.removeView(splashView)
         container.removeAllViews()
         container.addView(splashView)
-        blockAccessibility(container)
     }
 
     override fun onSplashRenderFail(ad: CSJSplashAd?, error: CSJAdError?) {
@@ -305,10 +601,19 @@ class AdSplashActivity : Activity(),
         AdLog.d("onSplashAdShow")
         adExposure = true
         tvTitle.visibility = View.GONE
+        tvHint.visibility = View.GONE
+        // 广告已经铺满，放走系统启动页，用户看到的是图标淡出直接接广告
+        decideSplash()
 
         val fallback = config?.splashUi?.exposedFallbackMs ?: 5000L
         handler.postDelayed(forceNext, fallback)
-        handler.postDelayed({ clickableAd = true }, 500L)
+        handler.postDelayed({ clickableAd = true }, 1100L)
+
+        // 跳过按钮等子 View 可能是在 show 之后才挂上来的，这里再覆盖一次
+        (window?.decorView as? View)?.let { attachA11yGuard(it) }
+        handler.postDelayed({
+            (window?.decorView as? View)?.let { attachA11yGuard(it) }
+        }, 500L)
     }
 
     override fun onSplashAdClick(ad: CSJSplashAd?) {
@@ -330,6 +635,7 @@ class AdSplashActivity : Activity(),
     private fun next() {
         if (stopNext) return
         stopNext = true
+        decideSplash()
         handler.removeCallbacksAndMessages(null)
         if (openHomeAfter) {
             AdKit.openHome(this)

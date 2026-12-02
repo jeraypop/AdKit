@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!--
+        透明主题：让系统启动页（Starting Window）当等待页，避免自绘图标与系统图标大小/位置不一致。
+        广告就绪或判定无需等待后才让系统启动页退出，露出广告或库内兜底页。
+        低版本或拿不到系统启动页时，AdSplashActivity 会自己画品牌页。
+    -->
     <style name="AdKitSplashTheme" parent="@android:style/Theme.NoTitleBar">
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
     </style>
 </resources>

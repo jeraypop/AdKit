@@ -4,11 +4,13 @@ kotlin = "2.4.0"
 appcompat = "1.7.1"
 recyclerview = "1.4.0"
 annotation = "1.9.1"
+splashscreen = "1.0.1"
 
 [libraries]
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "recyclerview" }
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version.ref = "annotation" }
+androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "splashscreen" }
 
 [plugins]
 android-library = { id = "com.android.library", version.ref = "agp" }

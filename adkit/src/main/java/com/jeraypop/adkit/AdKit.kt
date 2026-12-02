@@ -53,6 +53,8 @@ object AdKit {
     fun setup(context: Context, config: AdConfig, privacyChecker: PrivacyChecker) {
         // 版本开关依赖宿主 versionCode，由库自己从包信息读取
         AdSwitch.attach(context)
+        // 可信点击白名单：注册 XpqUtils 宿主上报广播的接收器
+        TrustedClickRegistry.ensureRegistered(context)
 
         this.config = config
         this.privacyChecker = privacyChecker
@@ -182,7 +184,7 @@ object AdKit {
         }
 
         // 隐私同意后再拉取广告总开关
-        AdSwitch.fetch(config.adSwitchUrl)
+        AdSwitch.fetch(config.adSwitchUrls)
 
         if (config.appId.isBlank() || config.appId.startsWith("TODO")) {
             AdLog.e("appId 未配置")
@@ -246,7 +248,7 @@ object AdKit {
         }
 
         // 长驻应用回到前台时按缓存有效期刷新开关
-        AdSwitch.fetch(config.adSwitchUrl)
+        AdSwitch.fetch(config.adSwitchUrls)
         if (AdSwitch.isResolved() && !AdSwitch.isEnabled()) {
             AdLog.d("广告开关已关闭，跳过开屏")
             if (openHomeAfter) openHome(context)

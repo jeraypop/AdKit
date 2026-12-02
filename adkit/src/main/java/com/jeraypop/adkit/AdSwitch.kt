@@ -1,17 +1,25 @@
 package com.jeraypop.adkit
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * 广告总开关：从服务端 JSON 读取开关配置。
+ * 广告总开关：从多个服务端地址并行读取开关配置，谁先解析成功用谁。
  *
- * 两种写法可以共存：
+ * 支持两种返回格式：
+ * 1. 直接返回配置 JSON；
+ * 2. GitHub Release API 返回的 JSON，配置 JSON 放在 body 字段里。
+ *
+ * 配置 JSON 写法：
  * ```
  * {
  *   "adswitch": true,                 // 全局总开关：所有版本都读它
@@ -28,12 +36,12 @@ import java.net.URL
  * - 老版本客户端只认 adswitch，永远不会被 versionSwitch 影响；
  * - splashIntervalMins 用于覆盖宿主配置的回前台补开屏间隔（单位分钟，最长按 24 小时处理）。
  *
- * 请求失败或超时也按 true 处理，避免服务不可用时广告全部消失。
+ * 所有地址都请求失败或超时也按 true 处理，避免服务不可用时广告全部消失。
  */
 internal object AdSwitch {
 
-    private const val CONNECT_TIMEOUT_MS = 3000
-    private const val READ_TIMEOUT_MS = 3000
+    private const val CONNECT_TIMEOUT_MS = 1500
+    private const val READ_TIMEOUT_MS = 1500
 
     /** 开关缓存时间：长时间运行的应用可定期刷新，无需重启 */
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
@@ -45,6 +53,17 @@ internal object AdSwitch {
     private const val MAX_SPLASH_INTERVAL_MINS = 24 * 60L
 
     private const val MS_PER_MINUTE = 60_000L
+
+    private const val USER_AGENT = "AdKit"
+
+    private const val KEY_ADSWITCH = "adswitch"
+
+    /** 剩余配额低于该值时不再请求，等限流重置后再试 */
+    private const val MIN_REMAINING_REQUESTS = 2L
+
+    private const val PREFS_NAME = "adkit_ad_switch"
+
+    private var appContext: Context? = null
 
     @Volatile
     private var enabled = true
@@ -66,7 +85,7 @@ internal object AdSwitch {
     @Volatile
     private var appVersionCode = -1L
 
-    private var fetchedUrl: String? = null
+    private var fetchedUrls: List<String> = emptyList()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val waiters = mutableListOf<(Boolean) -> Unit>()
 
@@ -75,12 +94,13 @@ internal object AdSwitch {
      * 宿主不需要额外传版本号。必须在第一次 fetch 之前调用。
      */
     fun attach(context: Context) {
+        appContext = context.applicationContext
         if (appVersionCode >= 0) return
 
-        val appContext = context.applicationContext
+        val ctx = context.applicationContext
 
         appVersionCode = runCatching {
-            val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+            val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
@@ -109,45 +129,228 @@ internal object AdSwitch {
     fun splashIntervalMs(defaultMs: Long): Long = splashIntervalOverrideMs ?: defaultMs
 
     /**
-     * 拉取开关。同一 url 在缓存有效期（10 分钟）内只请求一次；失败时保持默认开启。
+     * 拉取开关：多个地址并行请求，谁先解析成功就用谁。
+     * 同一批地址在缓存有效期（10 分钟）内只请求一次；全部失败时保持默认开启。
      * 只应在隐私政策同意后调用。
      */
-    fun fetch(url: String?) {
-        val target = url?.takeIf { it.isNotBlank() } ?: AdConfig.DEFAULT_AD_SWITCH_URL
+    fun fetch(urls: List<String>) {
+        val targets = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .ifEmpty { AdConfig.DEFAULT_AD_SWITCH_URLS }
         val now = System.currentTimeMillis()
         synchronized(this) {
             if (fetching) return
-            if (resolved && fetchedUrl == target && now - lastResolvedAt < CACHE_TTL_MS) return
+            if (resolved && fetchedUrls == targets && now - lastResolvedAt < CACHE_TTL_MS) return
             fetching = true
-            fetchedUrl = target
+            fetchedUrls = targets
         }
 
         Thread({
-            AdLog.d("开始请求广告开关：$target")
-            var result = SwitchResult(enabled = true, splashIntervalMs = null)
-            try {
-                val connection = (URL(target).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    requestMethod = "GET"
-                    instanceFollowRedirects = true
-                }
-                try {
-                    val code = connection.responseCode
-                    if (code in 200..299) {
-                        val body = connection.inputStream.bufferedReader().use { it.readText() }
-                        result = parseConfig(JSONObject(body))
-                    } else {
-                        AdLog.w("广告开关请求失败 httpCode=$code")
-                    }
-                } finally {
-                    connection.disconnect()
-                }
-            } catch (e: Exception) {
-                AdLog.w("广告开关请求异常: ${e.message}")
-            }
+            AdLog.d("开始请求广告开关：$targets")
+            val result = fetchFirst(targets)
+                ?: SwitchResult(enabled = true, splashIntervalMs = null)
             resolve(result)
         }, "adkit-ad-switch").start()
+    }
+
+    /** 并行请求所有地址，返回第一个解析成功的结果；全部失败或超时返回 null */
+    private fun fetchFirst(urls: List<String>): SwitchResult? {
+        val result = AtomicReference<SwitchResult?>(null)
+        val latch = CountDownLatch(1)
+        urls.forEach { url ->
+            Thread({
+                val parsed = request(url) ?: return@Thread
+                if (result.compareAndSet(null, parsed)) {
+                    AdLog.d("广告开关命中：$url")
+                    latch.countDown()
+                }
+            }, "adkit-ad-switch-fetch").apply { isDaemon = true }.start()
+        }
+        latch.await(CONNECT_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS)
+        return result.get()
+    }
+
+    /** 请求单个地址；失败返回 null，不抛异常 */
+    private fun request(url: String): SwitchResult? {
+        val cache = loadCache(url)
+        val now = System.currentTimeMillis()
+        if (now < cache.blockedUntil) {
+            AdLog.w("广告开关跳过 $url：限流中，${(cache.blockedUntil - now) / 1000}s 后重试")
+            return null
+        }
+        val startedAt = System.currentTimeMillis()
+        return try {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/json")
+                if (!cache.etag.isNullOrBlank()) {
+                    setRequestProperty("If-None-Match", cache.etag)
+                }
+            }
+            try {
+                val code = connection.responseCode
+                updateRateLimit(url, connection, code, now)
+                when {
+                    // 304 不消耗 GitHub 未认证配额，直接复用本地缓存
+                    code == HttpURLConnection.HTTP_NOT_MODIFIED -> {
+                        AdLog.d("广告开关未变更（304）：$url 耗时=${System.currentTimeMillis() - startedAt}ms")
+                        cache.result
+                    }
+                    code in 200..299 -> {
+                        val text = connection.inputStream.bufferedReader().use { it.readText() }
+                        val json = extractConfig(text)
+                        if (json == null) {
+                            AdLog.w("广告开关未解析到 $KEY_ADSWITCH：$url 耗时=${System.currentTimeMillis() - startedAt}ms")
+                            return null
+                        }
+                        val result = parseConfig(json)
+                        saveResult(url, connection.getHeaderField("ETag"), result)
+                        AdLog.d("广告开关请求完成：$url 耗时=${System.currentTimeMillis() - startedAt}ms")
+                        result
+                    }
+                    else -> {
+                        AdLog.w("广告开关请求失败 $url httpCode=$code 耗时=${System.currentTimeMillis() - startedAt}ms")
+                        null
+                    }
+                }
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            AdLog.w("广告开关请求异常 $url: ${e.message} 耗时=${System.currentTimeMillis() - startedAt}ms")
+            null
+        }
+    }
+
+    /**
+     * 读取 GitHub 限流响应头：
+     * - 剩余配额见底时，按 X-RateLimit-Reset 记录恢复时间，期间不再请求；
+     * - 403/429 时按 Retry-After 或 X-RateLimit-Reset 退避。
+     */
+    private fun updateRateLimit(
+        url: String,
+        connection: HttpURLConnection,
+        code: Int,
+        now: Long
+    ) {
+        val remaining = connection.getHeaderField("X-RateLimit-Remaining")?.toLongOrNull()
+        val resetMs = connection.getHeaderField("X-RateLimit-Reset")?.toLongOrNull()?.let { it * 1000L }
+        val blockedUntil = when {
+            remaining != null && remaining <= MIN_REMAINING_REQUESTS && resetMs != null -> resetMs
+            code == 403 || code == 429 -> {
+                connection.getHeaderField("Retry-After")?.toLongOrNull()?.let { now + it * 1000L }
+                    ?: resetMs
+            }
+            else -> null
+        }
+        if (blockedUntil != null && blockedUntil > now) {
+            saveBlockedUntil(url, blockedUntil)
+            AdLog.w("广告开关限流 $url：剩余=${remaining ?: -1}，${(blockedUntil - now) / 1000}s 内跳过")
+        }
+    }
+
+    /** 单个地址的本地缓存：ETag、上次解析结果、限流截止时间 */
+    private data class SourceCache(
+        val etag: String?,
+        val result: SwitchResult?,
+        val blockedUntil: Long
+    )
+
+    private fun prefs(): SharedPreferences? =
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun cacheKey(url: String) = url
+
+    private fun loadCache(url: String): SourceCache {
+        val p = prefs() ?: return SourceCache(null, null, 0L)
+        val k = cacheKey(url)
+        val splash = p.getLong("${k}_splash", -1L)
+        val result = if (p.getBoolean("${k}_has", false)) {
+            SwitchResult(
+                enabled = p.getBoolean("${k}_enabled", true),
+                splashIntervalMs = splash.takeIf { it >= 0L }
+            )
+        } else {
+            null
+        }
+        return SourceCache(
+            etag = p.getString("${k}_etag", null),
+            result = result,
+            blockedUntil = p.getLong("${k}_blocked", 0L)
+        )
+    }
+
+    private fun saveResult(url: String, etag: String?, result: SwitchResult) {
+        val p = prefs() ?: return
+        val k = cacheKey(url)
+        p.edit()
+            .putString("${k}_etag", etag)
+            .putBoolean("${k}_has", true)
+            .putBoolean("${k}_enabled", result.enabled)
+            .putLong("${k}_splash", result.splashIntervalMs ?: -1L)
+            .apply()
+    }
+
+    private fun saveBlockedUntil(url: String, until: Long) {
+        val p = prefs() ?: return
+        val k = cacheKey(url)
+        p.edit().putLong("${k}_blocked", until).apply()
+    }
+
+    /**
+     * 兼容两种返回格式：
+     * 1. 直接返回开关 JSON；
+     * 2. GitHub Release API 返回的 JSON，开关 JSON 放在 body 字段里。
+     */
+    private fun extractConfig(text: String): JSONObject? {
+        val direct = runCatching { JSONObject(text) }.getOrNull()
+        if (direct != null) {
+            if (direct.has(KEY_ADSWITCH)) return direct
+            val body = direct.optString("body")
+            if (body.isNotBlank()) {
+                extractSwitchJson(body)?.let { return it }
+            }
+        }
+        return extractSwitchJson(text)
+    }
+
+    /** 从任意文本（如 release body、代码块）里找出包含 adswitch 的 JSON 对象 */
+    private fun extractSwitchJson(text: String): JSONObject? {
+        var start = text.indexOf('{')
+        while (start >= 0) {
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (i in start until text.length) {
+                val c = text[i]
+                if (inString) {
+                    when {
+                        escaped -> escaped = false
+                        c == '\\' -> escaped = true
+                        c == '"' -> inString = false
+                    }
+                    continue
+                }
+                when (c) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            val candidate = text.substring(start, i + 1)
+                            val json = runCatching { JSONObject(candidate) }.getOrNull()
+                            if (json?.has(KEY_ADSWITCH) == true) return json
+                            break
+                        }
+                    }
+                }
+            }
+            start = text.indexOf('{', start + 1)
+        }
+        return null
     }
 
     /**
