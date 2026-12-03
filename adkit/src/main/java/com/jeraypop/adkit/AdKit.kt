@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.widget.FrameLayout
 import com.bytedance.sdk.openadsdk.TTAdConfig
 import com.bytedance.sdk.openadsdk.TTAdSdk
+import com.bytedance.sdk.openadsdk.TTCustomController
 
 /**
  * 广告统一入口。
@@ -48,6 +49,14 @@ object AdKit {
 
     private val startListeners = mutableListOf<(Boolean) -> Unit>()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * 默认隐私控制器：不允许穿山甲读取手机已安装应用列表。
+     * 国内商店审核会把「启动阶段读取应用列表」判为超范围收集，默认关掉，宿主无需改代码。
+     */
+    private val defaultCustomController = object : TTCustomController() {
+        override fun alist(): Boolean = false
+    }
 
     @JvmStatic
     fun setup(context: Context, config: AdConfig, privacyChecker: PrivacyChecker) {
@@ -191,13 +200,17 @@ object AdKit {
             return false
         }
 
-        val adConfig = TTAdConfig.Builder()
+        val configBuilder = TTAdConfig.Builder()
             .appId(config.appId)
             .appName(config.appName)
             .useMediation(config.useMediation)
             .supportMultiProcess(false)
             .debug(config.debug)
-            .build()
+
+        // 不传就用默认控制器（禁止读取已安装应用列表）；传了则完全以宿主的为准
+        configBuilder.customController(config.customController ?: defaultCustomController)
+
+        val adConfig = configBuilder.build()
 
         if (!TTAdSdk.init(context.applicationContext, adConfig)) {
             AdLog.e("TTAdSdk.init 失败")

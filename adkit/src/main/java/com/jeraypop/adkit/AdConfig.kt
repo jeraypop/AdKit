@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Color
 import androidx.annotation.DrawableRes
+import com.bytedance.sdk.openadsdk.TTCustomController
 
 /**
  * 单个应用接入 AdKit 的配置。
@@ -38,7 +39,15 @@ data class AdConfig @JvmOverloads constructor(
      * 传正数时按「宽度 x 该高度」请求模板 Banner。
      * 尺寸已由穿山甲后台的代码位配置限制时，保持默认即可。
      */
-    val bannerHeightDp: Float = 0f
+    val bannerHeightDp: Float = 0f,
+    /**
+     * 穿山甲隐私控制入口，原样透传给 TTAdConfig.Builder.customController()。
+     *
+     * 不传时库会使用默认控制器：**禁止穿山甲读取手机已安装应用列表**（国内商店合规要求）；
+     * 需要放开或额外关闭其它采集项时，传一个自己的 TTCustomController 覆盖对应方法，
+     * 此时完全以宿主传入的为准。
+     */
+    val customController: TTCustomController? = null
 ) {
     companion object {
         const val DEFAULT_AD_SWITCH_URL =
