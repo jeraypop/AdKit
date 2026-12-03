@@ -121,7 +121,7 @@ publishing {
 
         register<MavenPublication>("gdtAdapter") {
             artifactId = "mediation_gdt_adapter"
-            artifact("libs/mediation_gdt_adapter_4.701.1571.0.aar") {
+            artifact("libs/mediation_gdt_adapter_4.701.1571.1.aar") {
                 extension = "aar"
             }
             pom {
