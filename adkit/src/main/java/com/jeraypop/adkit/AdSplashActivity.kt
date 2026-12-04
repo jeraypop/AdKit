@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -32,6 +33,7 @@ import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
 
 /**
  * AdKit 内置开屏页：白底 + 应用图标 + 右上角倒计时，
@@ -54,6 +56,17 @@ class AdSplashActivity : Activity(),
         )
 
         private const val NET_PROBE_TIMEOUT_MS = 2000
+
+        /** 开屏请求总预算（含重试），需小于开屏倒计时，避免拖慢启动 */
+        private const val SPLASH_FETCH_BUDGET_MS = 4_500L
+        /** 首次请求超时 */
+        private const val FIRST_LOAD_TIMEOUT_MS = 2_500L
+        /** 重试请求超时（更短，给后续重试留时间） */
+        private const val RETRY_LOAD_TIMEOUT_MS = 1_500L
+        /** 两次重试之间的间隔 */
+        private const val RETRY_DELAY_MS = 250L
+        /** 剩余预算低于该值时不再重试 */
+        private const val MIN_RETRY_BUDGET_MS = 600L
     }
 
     /**
@@ -105,7 +118,12 @@ class AdSplashActivity : Activity(),
     private var decided = false
 
     private var stopNext = false
+    /** 已重试次数（不含首次请求） */
     private var retryCount = 0
+    /** 首次请求开屏的开始时间，用于把重试限制在倒计时预算内 */
+    private var fetchStartAt = 0L
+    /** 已排队重试，期间忽略 SDK 紧随其后回调的 RenderFail */
+    private var retryScheduled = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val forceNext = Runnable { next() }
@@ -474,13 +492,29 @@ class AdSplashActivity : Activity(),
             return
         }
 
+        if (fetchStartAt == 0L) fetchStartAt = SystemClock.uptimeMillis()
+        retryScheduled = false
+        val elapsed = SystemClock.uptimeMillis() - fetchStartAt
+        val remaining = (SPLASH_FETCH_BUDGET_MS - elapsed).coerceAtLeast(MIN_RETRY_BUDGET_MS)
+        val timeout = if (retryCount == 0) {
+            minOf(FIRST_LOAD_TIMEOUT_MS, remaining)
+        } else {
+            minOf(RETRY_LOAD_TIMEOUT_MS, remaining)
+        }
+
         val metrics = resources.displayMetrics
         val slot = AdSlot.Builder()
             .setCodeId(config.splashAdId)
             .setImageAcceptedSize(metrics.widthPixels, metrics.heightPixels)
+            // 打开聚合各 ADN 的失败明细：onError 的 message 会带上每个 ADN 的错误码/原因
+            .setMediationAdSlot(
+                com.bytedance.sdk.openadsdk.mediation.ad.MediationAdSlot.Builder()
+                    .setExtraObject("show_adn_load_error_detail", true)
+                    .build()
+            )
             .build()
 
-        adNative.loadSplashAd(slot, this, 3500)
+        adNative.loadSplashAd(slot, this, timeout.toInt())
     }
 
     /**
@@ -560,6 +594,7 @@ class AdSplashActivity : Activity(),
 
     override fun onSplashLoadSuccess(ad: CSJSplashAd?) {
         AdLog.d("onSplashLoadSuccess")
+        retryScheduled = false
         splashAd = ad
     }
 
@@ -568,15 +603,54 @@ class AdSplashActivity : Activity(),
         val message = error?.msg
         AdLog.e("onSplashLoadFail code=$code msg=$message")
 
-        if (code == 40004 && retryCount < 1) {
-            retryCount++
-            container.removeAllViews()
-            handler.postDelayed({ fetchSplash() }, 400L)
+        // reason 228（没有匹配到合适的广告资源）是设备维度无填充，重试也拿不到，直接进主页
+        if (isNoFillMessage(message)) {
+            AdLog.w("开屏无填充（reason 228），不重试，直接进主页")
+            next()
             return
         }
 
-        // 网络正常但没拉到广告：不强制等待，直接进主页
+        val maxRetry = config?.splashRetryCount ?: 3
+        // 只对可重试错误重试：10003 超时、20005 聚合失败、40004 SDK 内部异常
+        val retryable = code == 10003 || code == 20005 || code == 40004
+        val remaining = SPLASH_FETCH_BUDGET_MS - (SystemClock.uptimeMillis() - fetchStartAt)
+        if (retryable && retryCount < maxRetry && remaining > MIN_RETRY_BUDGET_MS &&
+            !isFinishing && !isDestroyed && !stopNext
+        ) {
+            retryCount++
+            retryScheduled = true
+            AdLog.w("开屏加载失败，${RETRY_DELAY_MS}ms 后重试 $retryCount/$maxRetry（code=$code，剩余 ${remaining}ms）")
+            container.removeAllViews()
+            handler.postDelayed({
+                if (!isFinishing && !isDestroyed && !stopNext) fetchSplash()
+            }, RETRY_DELAY_MS)
+            return
+        }
+
+        // 不可重试、次数用尽或时间不够：不强制等待，直接进主页
+        AdLog.w("开屏放弃重试 code=$code 已重试=$retryCount/$maxRetry 剩余=${remaining}ms")
         next()
+    }
+
+    /**
+     * 聚合明细里所有 ADN 都返回 reason 228（没有匹配到合适的广告资源）时，
+     * 属于设备维度无填充，重试拿不到，直接放弃。
+     * message 不是明细 JSON 时退回字符串判断。
+     */
+    private fun isNoFillMessage(message: String?): Boolean {
+        val msg = message ?: return false
+        if (!msg.contains("228")) return false
+        if (!msg.trimStart().startsWith("[")) {
+            return msg.contains("reason: 228") || msg.contains("reason:228")
+        }
+        return try {
+            val arr = JSONArray(msg)
+            arr.length() > 0 && (0 until arr.length()).all { i ->
+                arr.optJSONObject(i)?.optString("error_msg")?.contains("228") == true
+            }
+        } catch (_: Exception) {
+            msg.contains("reason: 228") || msg.contains("reason:228")
+        }
     }
 
     override fun onSplashRenderSuccess(ad: CSJSplashAd?) {
@@ -594,6 +668,12 @@ class AdSplashActivity : Activity(),
 
     override fun onSplashRenderFail(ad: CSJSplashAd?, error: CSJAdError?) {
         AdLog.e("onSplashRenderFail code=${error?.code} msg=${error?.msg}")
+        // 20005 时 SDK 会在 LoadFail 之后紧接着回调 RenderFail；
+        // 如果已经排了重试，这里忽略，否则会把开屏直接关掉导致重试失效
+        if (retryScheduled) {
+            AdLog.w("已排队重试，忽略 RenderFail")
+            return
+        }
         next()
     }
 

@@ -29,6 +29,14 @@ data class AdConfig @JvmOverloads constructor(
      */
     val splashIntervalMs: Long = 30_000L,
     /**
+     * 开屏加载失败后的重试次数（不含首次请求），默认 3，建议 3~5。
+     *
+     * 只对可重试错误生效（10003 超时、20005 聚合失败、40004 SDK 内部异常）；
+     * 聚合明细全部为 reason 228（无匹配广告资源）时直接放弃，不重试。
+     * 且受开屏倒计时预算约束：剩余时间不足时不再重试，避免拖慢启动。
+     */
+    val splashRetryCount: Int = 3,
+    /**
      * 广告总开关地址列表；多个地址并行请求，谁先解析成功用谁。
      * 默认包含 GitLab 和 GitHub Release 两个地址，后续可继续追加；
      * 只需要单个地址时传 listOf("...")。
