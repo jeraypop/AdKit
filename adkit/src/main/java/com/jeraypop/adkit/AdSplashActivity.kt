@@ -679,6 +679,7 @@ class AdSplashActivity : Activity(),
 
     override fun onSplashAdShow(ad: CSJSplashAd?) {
         AdLog.d("onSplashAdShow")
+        AdLoaders.logMediationInfo("开屏", ad?.mediationManager)
         adExposure = true
         tvTitle.visibility = View.GONE
         tvHint.visibility = View.GONE

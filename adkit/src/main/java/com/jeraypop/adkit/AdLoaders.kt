@@ -20,6 +20,7 @@ import com.bytedance.sdk.openadsdk.TTFullScreenVideoAd
 import com.bytedance.sdk.openadsdk.TTNativeExpressAd
 import com.bytedance.sdk.openadsdk.TTRewardVideoAd
 import com.bytedance.sdk.openadsdk.mediation.ad.MediationAdSlot
+import com.bytedance.sdk.openadsdk.mediation.manager.MediationBaseManager
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
@@ -63,6 +64,35 @@ internal object AdLoaders {
 
     private fun adNative(context: Context): TTAdNative? {
         return TTAdSdk.getAdManager()?.createAdNative(context)
+    }
+
+    /**
+     * 打印聚合广告实际展示的 ADN 与 ECPM：
+     * sdkName 就是渠道名（pangle/csj = 穿山甲，gdt = 优量汇，ks/sigmob…），
+     * adLoadInfo 里还能看到本次请求每个候选 ADN 的失败原因。
+     */
+    internal fun logMediationInfo(tag: String, manager: MediationBaseManager?) {
+        if (manager == null) {
+            AdLog.d("$tag 聚合信息：无（直投或未启用聚合）")
+            return
+        }
+
+        val info = manager.showEcpm ?: manager.bestEcpm
+        if (info == null) {
+            AdLog.w("$tag 聚合信息：未取到 ADN/ECPM")
+        } else {
+            AdLog.d(
+                "$tag 聚合信息：ADN=${info.sdkName} custom=${info.customSdkName} " +
+                    "slot=${info.slotId} ecpm=${info.ecpm} requestId=${info.requestId}"
+            )
+        }
+
+        manager.adLoadInfo.orEmpty().forEach { load ->
+            AdLog.d(
+                "$tag 候选：ADN=${load.adnName} rit=${load.mediationRit} " +
+                    "err=${load.errCode} msg=${load.errMsg}"
+            )
+        }
     }
 
     fun loadBanner(activity: Activity, container: FrameLayout, listener: AdViewListener?) {
@@ -217,6 +247,7 @@ internal object AdLoaders {
             override fun onAdClicked(view: View?, type: Int) = Unit
 
             override fun onAdShow(view: View?, type: Int) {
+                logMediationInfo("Banner", ad.mediationManager)
                 container.visibility = View.VISIBLE
             }
 
@@ -299,6 +330,7 @@ internal object AdLoaders {
             override fun onAdClicked(view: View?, type: Int) = Unit
 
             override fun onAdShow(view: View?, type: Int) {
+                logMediationInfo("信息流", ad.mediationManager)
                 container.visibility = View.VISIBLE
             }
 
@@ -501,6 +533,7 @@ internal object AdLoaders {
         ad.setRewardAdInteractionListener(object :
             TTRewardVideoAd.RewardAdInteractionListener {
             override fun onAdShow() {
+                logMediationInfo("激励", ad.mediationManager)
                 listener?.onShow()
             }
 
@@ -624,6 +657,7 @@ internal object AdLoaders {
         ad.setFullScreenVideoAdInteractionListener(
             object : TTFullScreenVideoAd.FullScreenVideoAdInteractionListener {
                 override fun onAdShow() {
+                    logMediationInfo(if (kind == Kind.INTERSTITIAL) "插屏" else "全屏", ad.mediationManager)
                     listener?.onShow()
                 }
 

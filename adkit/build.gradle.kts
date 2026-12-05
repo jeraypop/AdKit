@@ -9,7 +9,7 @@ plugins {
 
 // JitPack / mavenLocal 统一坐标：com.github.jeraypop:AdKit
 group = "com.github.jeraypop"
-version = "1.0.17"
+version = "1.0.18"
 
 android {
     namespace = "com.jeraypop.adkit"
