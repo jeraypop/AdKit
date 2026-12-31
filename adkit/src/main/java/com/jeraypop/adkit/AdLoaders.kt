@@ -530,6 +530,15 @@ internal object AdLoaders {
         if (rewardShown) return
         rewardShown = true
 
+        // 看完视频后再点跳过时，SDK 会先回调 onSkippedVideo 再回调 onAdClose，
+        // 这里做幂等，保证一次展示只给宿主回调一次 onClose
+        var closeDelivered = false
+        fun notifyCloseOnce() {
+            if (closeDelivered) return
+            closeDelivered = true
+            listener?.onClose()
+        }
+
         ad.setRewardAdInteractionListener(object :
             TTRewardVideoAd.RewardAdInteractionListener {
             override fun onAdShow() {
@@ -540,7 +549,7 @@ internal object AdLoaders {
             override fun onAdVideoBarClick() = Unit
 
             override fun onAdClose() {
-                listener?.onClose()
+                notifyCloseOnce()
             }
 
             override fun onVideoComplete() {
@@ -572,7 +581,7 @@ internal object AdLoaders {
             }
 
             override fun onSkippedVideo() {
-                listener?.onClose()
+                notifyCloseOnce()
             }
         })
 

@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AdKit 项目总览 · 结构 / 模块 / 运行</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --bg-soft: #151a22;
+    --bg-card: #1a202b;
+    --border: #262e3b;
+    --text: #e6eaf2;
+    --text-dim: #9aa6b8;
+    --accent: #4f9cf9;
+    --accent-soft: rgba(79, 156, 249, .12);
+    --green: #43c59e;
+    --amber: #e8b45a;
+    --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+    --sans: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 84px; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.7;
+    font-size: 15px;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* ---------- 顶栏 ---------- */
+  header.top {
+    position: sticky; top: 0; z-index: 30;
+    background: rgba(14, 17, 22, .88);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .bar {
+    max-width: 1180px; margin: 0 auto; padding: 14px 24px;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  .logo {
+    display: flex; align-items: center; gap: 10px;
+    font-weight: 700; font-size: 16px; letter-spacing: .3px;
+  }
+  .logo .mark {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: linear-gradient(135deg, #4f9cf9, #43c59e);
+    display: grid; place-items: center;
+    color: #0e1116; font-size: 13px; font-weight: 900;
+  }
+  .tag {
+    font-size: 12px; color: var(--text-dim);
+    border: 1px solid var(--border); border-radius: 999px;
+    padding: 2px 10px;
+  }
+  .bar nav { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; }
+  .bar nav a {
+    color: var(--text-dim); font-size: 13px;
+    padding: 6px 11px; border-radius: 7px;
+  }
+  .bar nav a:hover { color: var(--text); background: var(--bg-soft); text-decoration: none; }
+  .bar nav a.active { color: var(--accent); background: var(--accent-soft); }
+
+  /* ---------- 布局 ---------- */
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px 90px; }
+  .hero { padding: 54px 0 30px; border-bottom: 1px solid var(--border); }
+  .hero h1 { font-size: 34px; line-height: 1.3; margin: 0 0 12px; letter-spacing: -.5px; }
+  .hero h1 span {
+    background: linear-gradient(90deg, #4f9cf9, #43c59e);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero p { color: var(--text-dim); max-width: 780px; margin: 0 0 22px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 10px; }
+  .fact {
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 9px; padding: 9px 14px; font-size: 13px;
+  }
+  .fact b { color: var(--accent); font-weight: 600; }
+
+  section { padding: 46px 0 6px; }
+  h2 {
+    font-size: 22px; margin: 0 0 6px; letter-spacing: -.2px;
+    display: flex; align-items: center; gap: 11px;
+  }
+  h2 .num {
+    font-family: var(--mono); font-size: 12px; font-weight: 600;
+    color: var(--accent); background: var(--accent-soft);
+    border-radius: 6px; padding: 3px 8px;
+  }
+  .sub { color: var(--text-dim); font-size: 14px; margin: 0 0 22px; }
+
+  /* ---------- 目录树 ---------- */
+  .tree-box {
+    background: var(--bg-soft); border: 1px solid var(--border);
+    border-radius: 12px; padding: 20px 22px; overflow-x: auto;
+  }
+  pre { margin: 0; font-family: var(--mono); font-size: 13px; line-height: 1.75; }
+  .tree { color: #c8d2e2; white-space: pre; }
+  .tree .c { color: #6f7c90; }
+  .tree .d { color: var(--accent); }
+  .tree .f { color: #d9e2f0; }
+  .tree .k { color: var(--green); }
+
+  /* ---------- 模块卡片 ---------- */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 17px 19px;
+    transition: border-color .15s, transform .15s;
+  }
+  .card:hover { border-color: #35445c; transform: translateY(-2px); }
+  .card h3 { margin: 0 0 4px; font-size: 15px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .card h3 code { font-family: var(--mono); font-size: 13px; color: var(--green); }
+  .card .role { font-size: 12px; color: var(--text-dim); margin-bottom: 10px; }
+  .card p { margin: 0 0 9px; font-size: 13.5px; color: #c3cddd; }
+  .api { font-family: var(--mono); font-size: 12px; color: var(--amber); word-break: break-all; }
+
+  /* ---------- 表格 ---------- */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; min-width: 620px; }
+  th, td { text-align: left; padding: 11px 15px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--bg-soft); color: var(--text-dim); font-weight: 600; font-size: 12.5px; }
+  tr:last-child td { border-bottom: none; }
+  td code, p code, li code {
+    font-family: var(--mono); font-size: 12.5px;
+    background: #232b38; border-radius: 5px; padding: 1.5px 6px; color: #cfe0f7;
+  }
+
+  /* ---------- 代码块 ---------- */
+  .code {
+    position: relative; background: #10151d; border: 1px solid var(--border);
+    border-radius: 12px; overflow: hidden; margin: 0 0 16px;
+  }
+  .code-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 15px; background: #141a24; border-bottom: 1px solid var(--border);
+    font-size: 12px; color: var(--text-dim); font-family: var(--mono);
+  }
+  .code-head .dot { width: 8px; height: 8px; border-radius: 50%; background: #3a475c; }
+  .code pre { padding: 16px 18px; overflow-x: auto; color: #d7e2f2; font-size: 13px; line-height: 1.7; }
+  .tok-c { color: #6f7c90; }   /* 注释 */
+  .tok-s { color: #a8d08d; }   /* 字符串 */
+  .tok-k { color: #7aa2f7; }   /* 关键字 */
+  .tok-n { color: #e8b45a; }   /* 数字/常量 */
+
+  /* ---------- 步骤 ---------- */
+  .steps { display: grid; gap: 12px; counter-reset: s; }
+  .step {
+    display: grid; grid-template-columns: 30px 1fr; gap: 14px;
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 11px; padding: 15px 18px;
+  }
+  .step::before {
+    counter-increment: s; content: counter(s);
+    width: 26px; height: 26px; border-radius: 50%;
+    background: var(--accent-soft); color: var(--accent);
+    display: grid; place-items: center; font-size: 13px; font-weight: 700;
+    font-family: var(--mono);
+  }
+  .step h4 { margin: 0 0 5px; font-size: 14.5px; }
+  .step p { margin: 0; font-size: 13.5px; color: #c3cddd; }
+  .step > div { min-width: 0; }
+
+  .note {
+    border-left: 3px solid var(--amber);
+    background: rgba(232, 180, 90, .07);
+    border-radius: 0 9px 9px 0;
+    padding: 12px 16px; font-size: 13.5px; color: #d8d2c4; margin: 16px 0;
+  }
+  .note b { color: var(--amber); }
+  .note.blue { border-left-color: var(--accent); background: var(--accent-soft); color: #c8d8ee; }
+  .note.blue b { color: var(--accent); }
+
+  ul.clean { padding-left: 20px; margin: 10px 0; }
+  ul.clean li { margin-bottom: 7px; font-size: 13.5px; color: #c3cddd; }
+
+  footer {
+    margin-top: 60px; padding-top: 22px; border-top: 1px solid var(--border);
+    font-size: 12.5px; color: #6f7c90;
+    display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+
+  @media (max-width: 760px) {
+    .hero h1 { font-size: 26px; }
+    .bar nav { display: none; }
+    .grid { grid-template-columns: 1fr; }
+    .wrap { padding: 0 16px 70px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="bar">
+    <div class="logo"><span class="mark">A</span> AdKit</div>
+    <span class="tag">v1.0.18</span>
+    <span class="tag">Android Library</span>
+    <nav>
+      <a href="#overview">概览</a>
+      <a href="#tree">目录结构</a>
+      <a href="#modules">主要模块</a>
+      <a href="#flow">启动流程</a>
+      <a href="#run">怎么跑</a>
+      <a href="#integrate">接入示例</a>
+      <a href="#switch">广告开关</a>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- ============ 概览 ============ -->
+  <div class="hero" id="overview">
+    <h1>AdKit —— 穿山甲 / 优量汇<br><span>广告接入封装库</span></h1>
+    <p>
+      单个 Android Library 模块，把穿山甲（GroMore 聚合）与优量汇的初始化、开屏、Banner、模板信息流、
+      插屏、全屏、激励视频统一收口成一套 Kotlin API，并通过 JitPack 以
+      <code>com.github.jeraypop:AdKit</code> 分发给多个宿主 App。
+      库自己处理隐私合规、远端广告总开关、开屏失败重试与回前台补开屏。
+    </p>
+    <div class="facts">
+      <div class="fact">Gradle <b>9.5.1</b></div>
+      <div class="fact">AGP <b>9.2.1</b></div>
+      <div class="fact">compileSdk <b>37</b> / minSdk <b>24</b></div>
+      <div class="fact">Java <b>17</b></div>
+      <div class="fact">坐标 <b>com.github.jeraypop:AdKit</b></div>
+      <div class="fact">9 个 Kotlin 源文件</div>
+    </div>
+  </div>
+
+  <!-- ============ 目录结构 ============ -->
+  <section id="tree">
+    <h2><span class="num">01</span>目录结构</h2>
+    <p class="sub">只有一个 Gradle 子模块 <code>:adkit</code>，没有 application 模块，因此项目本身不产出 APK。</p>
+
+    <div class="tree-box">
+<pre class="tree">AdKit/
+├── <span class="d">adkit/</span>                         <span class="c">← 库模块（唯一子模块）</span>
+│   ├── <span class="d">libs/</span>                      <span class="c">← 三个第三方 AAR，随库一起发布</span>
+│   │   ├── <span class="f">open_ad_sdk.aar</span>                    <span class="c">穿山甲（GroMore）SDK</span>
+│   │   ├── <span class="f">GDTSDK.unionNormal.4.701.1571.aar</span> <span class="c">优量汇 SDK</span>
+│   │   └── <span class="f">mediation_gdt_adapter_4.701.1571.1.aar</span> <span class="c">优量汇聚合适配器</span>
+│   ├── <span class="d">src/main/</span>
+│   │   ├── <span class="d">java/com/jeraypop/adkit/</span>
+│   │   │   ├── <span class="f">AdKit.kt</span>                <span class="c">统一入口：初始化 / 开屏 / 各广告加载</span>
+│   │   │   ├── <span class="f">AdConfig.kt</span>             <span class="c">接入配置、开屏 UI、隐私与主页跳转接口</span>
+│   │   │   ├── <span class="f">AdSplashActivity.kt</span>     <span class="c">内置开屏页（倒计时 / 联网探测 / 重试 / 防注入）</span>
+│   │   │   ├── <span class="f">AdLoaders.kt</span>            <span class="c">Banner、信息流、激励、插屏、全屏</span>
+│   │   │   ├── <span class="f">AdSwitch.kt</span>             <span class="c">远端广告总开关（多地址并行 / 缓存 / 限流退避）</span>
+│   │   │   ├── <span class="f">AdCallbacks.kt</span>          <span class="c">三类回调接口 + Simple 空实现</span>
+│   │   │   ├── <span class="f">AdLog.kt</span>                <span class="c">TAG = "AdKit" 的日志封装</span>
+│   │   │   ├── <span class="f">ScriptTouchDetector.kt</span>  <span class="c">脚本 / 无障碍注入点击的栈特征判定</span>
+│   │   │   └── <span class="f">TrustedClickRegistry.kt</span> <span class="c">可信点击广播白名单</span>
+│   │   ├── <span class="d">res/</span>
+│   │   │   ├── <span class="f">values/styles.xml</span>        <span class="c">透明主题 AdKitSplashTheme</span>
+│   │   │   ├── <span class="f">xml/csj_file_paths.xml</span>   <span class="c">穿山甲 FileProvider 路径</span>
+│   │   │   ├── <span class="f">xml/gdt_file_path.xml</span>     <span class="c">优量汇 FileProvider 路径</span>
+│   │   │   └── <span class="f">raw/keep.xml</span>              <span class="c">资源保留</span>
+│   │   └── <span class="f">AndroidManifest.xml</span>          <span class="c">权限、开屏 Activity、两家 SDK 的 Activity / Provider</span>
+│   ├── <span class="f">build.gradle.kts</span>                <span class="c">库构建 + 4 个 MavenPublication</span>
+│   ├── <span class="f">consumer-rules.pro</span>              <span class="c">传给宿主的 R8 keep 规则</span>
+│   └── <span class="f">proguard-rules.pro</span>
+├── <span class="d">gradle/</span>
+│   ├── <span class="f">libs.versions.toml</span>             <span class="c">版本目录：AGP / Kotlin / AndroidX 版本</span>
+│   └── wrapper/                        <span class="c">Gradle 9.5.1 wrapper</span>
+├── <span class="f">build.gradle.kts</span>                    <span class="c">根构建：注册 install → publishToMavenLocal</span>
+├── <span class="f">settings.gradle.kts</span>                 <span class="c">仓库配置：google / mavenCentral / mavenLocal / JitPack</span>
+├── <span class="f">gradle.properties</span>                   <span class="c">AndroidX、Jetifier、并行编译</span>
+├── <span class="f">jitpack.yml</span>                         <span class="c">JitPack 用 openjdk17 构建</span>
+└── <span class="f">README.md</span>                           <span class="c">开关 JSON 地址与 CDN 缓存说明</span>
+</pre>
+    </div>
+
+    <div class="note blue">
+      <b>为什么没有 app 模块？</b>这是纯 SDK 工程：改完代码用 <code>publishToMavenLocal</code> 发布到本地
+      <code>~/.m2</code>，再让宿主 App 依赖 <code>com.github.jeraypop:AdKit</code> 来验证效果。
+    </div>
+  </section>
+
+  <!-- ============ 主要模块 ============ -->
+  <section id="modules">
+    <h2><span class="num">02</span>主要模块</h2>
+    <p class="sub">按职责划分：入口与配置 → 开屏 → 各广告位加载 → 远端开关 → 安全与日志。</p>
+
+    <div class="grid">
+
+      <div class="card">
+        <h3><code>AdKit</code> 统一入口</h3>
+        <div class="role">object · 单例门面</div>
+        <p>保存宿主配置与隐私判断，控制 SDK init/start、开屏入口、所有广告位加载、销毁。所有广告加载前先检查远端总开关与初始化状态。</p>
+        <div class="api">setup() · initIfAgreed() · startSplash() · installForegroundSplash() · loadBanner/Native/Reward/Interstitial/FullScreen() · destroy()</div>
+      </div>
+
+      <div class="card">
+        <h3><code>AdConfig</code> 接入配置</h3>
+        <div class="role">data class · 宿主侧唯一配置对象</div>
+        <p>包含 appId/appName、六个广告位 ID、聚合开关、开屏 UI 与重试次数、回前台补开屏间隔、总开关地址、Banner 高度；并定义 <code>PrivacyChecker</code> 与 <code>AdNavigator</code> 两个 fun interface。</p>
+        <div class="api">AdConfig(appId, appName, splashAdId, …) · SplashUiConfig · githubSwitchUrls()</div>
+      </div>
+
+      <div class="card">
+        <h3><code>AdSplashActivity</code> 内置开屏页</h3>
+        <div class="role">Activity · 不对外暴露（exported=false）</div>
+        <p>透明主题 + 接管系统启动页（API 31+）作为等待页；请求前先探测网络（权限 / 开关 / 外网可达），按预算重试，无填充（reason 228）直接放弃；曝光后限制 1.1 秒内关闭，并拦截注入点击。</p>
+        <div class="api">waitForSdkThenFetch() · probeNetworkAvailable() · onSplashLoadFail() · dispatchTouchEvent()</div>
+      </div>
+
+      <div class="card">
+        <h3><code>AdLoaders</code> 广告加载器</h3>
+        <div class="role">internal object · 展示细节都在这里</div>
+        <p>Banner 做去重、10 秒节流、失败重试（3s / 8s）与容器裁剪处理；模板信息流、激励（onReward 只回调一次）、插屏 / 全屏去重展示，并打印聚合 ADN 与 ECPM。</p>
+        <div class="api">loadBanner() · loadNative() · loadReward() · loadFullScreen() · logMediationInfo()</div>
+      </div>
+
+      <div class="card">
+        <h3><code>AdSwitch</code> 远端总开关</h3>
+        <div class="role">internal object · 网络线程</div>
+        <p>多个地址并行请求谁先成功用谁，1.5s 超时；支持直接 JSON 或 GitHub Release API 的 body；带 ETag 304 复用、10 分钟缓存、GitHub 限流退避；全部失败按“开启”处理。还支持 <code>versionSwitch</code> 按 versionCode 灰度与 <code>splashIntervalMins</code>。</p>
+        <div class="api">fetch(urls) · await(timeoutMs) · isEnabled() · splashIntervalMs(default)</div>
+      </div>
+
+      <div class="card">
+        <h3><code>AdCallbacks</code> 回调定义</h3>
+        <div class="role">3 个 interface + 3 个 Simple 实现</div>
+        <p>Banner/信息流只关心加载结果；激励多一个 <code>onReward</code>；插屏/全屏走 onShow / onClose。Simple* 版本可只覆写关心的回调。</p>
+        <div class="api">AdViewListener · RewardAdListener · FullScreenAdListener</div>
+      </div>
+
+      <div class="card">
+        <h3><code>ScriptTouchDetector</code> 防注入</h3>
+        <div class="role">internal object</div>
+        <p>扫描调用栈特征（performAccessibilityAction、sendPointerSync、injectInputEvent、autojs 等），在触摸入口和无障碍点击入口截断脚本点击；配合虚拟设备判定（deviceId / isVirtual / toolType）。</p>
+        <div class="api">isEvilTraces(stack) · isEvilTraceNow()</div>
+      </div>
+
+      <div class="card">
+        <h3><code>TrustedClickRegistry</code> 白名单</h3>
+        <div class="role">internal object · 广播接收</div>
+        <p>同签名的 XpqUtils 宿主通过广播 <code>com.jeraypop.adkit.action.TRUSTED_CLICK</code> 上报后，在 ttl（上限 5s）内放行注入点击，避免误伤自家自动化。</p>
+        <div class="api">ensureRegistered() · isTrusted()</div>
+      </div>
+
+      <div class="card">
+        <h3><code>AdLog</code> 日志</h3>
+        <div class="role">internal object</div>
+        <p>统一使用 <code>TAG = "AdKit"</code>，排查时执行 <code>adb logcat -s AdKit</code> 即可看到开关、加载、聚合明细、开屏重试的完整链路。</p>
+        <div class="api">AdLog.d / w / e</div>
+      </div>
+
+    </div>
+
+    <h3 style="font-size:16px;margin:30px 0 12px;">构建与发布相关的配置</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>产物 artifactId</th><th>内容</th><th>打包方式</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>AdKit</code></td><td>库本体 AAR + sources jar</td><td>AGP publish，POM 里补三个广告 SDK 的 runtime 依赖与 AndroidX 的 compile 依赖</td></tr>
+          <tr><td><code>open_ad_sdk</code></td><td>穿山甲 / GroMore AAR</td><td>由 <code>libs/open_ad_sdk.aar</code> 直接发布</td></tr>
+          <tr><td><code>GDTSDK</code></td><td>优量汇 AAR</td><td>由 <code>libs/GDTSDK.unionNormal.4.701.1571.aar</code> 直接发布</td></tr>
+          <tr><td><code>mediation_gdt_adapter</code></td><td>优量汇聚合适配器</td><td>由 <code>libs/mediation_gdt_adapter_…aar</code> 直接发布</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="note">
+      <b>关键点：</b>三个广告 AAR 都带同一 group <code>com.github.jeraypop</code> 和相同 version，
+      并且显式关闭了 Gradle Module Metadata（<code>GenerateModuleMetadata.enabled = false</code>），
+      让宿主只认 POM，避免 Kotlin 库的 <code>.module</code> 元数据把三个 AAR 依赖丢掉。
+    </div>
+  </section>
+
+  <!-- ============ 启动流程 ============ -->
+  <section id="flow">
+    <h2><span class="num">03</span>一次启动发生了什么</h2>
+    <p class="sub">理解这条链路，基本就理解了 AdKit 的设计。</p>
+
+    <div class="steps">
+      <div class="step">
+        <div>
+          <h4>Application.onCreate → <code>AdKit.setup()</code></h4>
+          <p>注册总开关上下文（读取宿主 versionCode）、可信点击广播；保存 <code>AdConfig</code> 与隐私判断。此时不会碰广告 SDK。</p>
+        </div>
+      </div>
+      <div class="step">
+        <div>
+          <h4><code>initIfAgreed()</code> —— 同意隐私才初始化</h4>
+          <p>未同意直接返回 false；同意后拉总开关、<code>TTAdSdk.init</code> 并异步 <code>start</code>，结果缓存给后续请求（失败允许自动重试一次）。默认 <code>customController</code> 禁止读取已安装应用列表。</p>
+        </div>
+      </div>
+      <div class="step">
+        <div>
+          <h4>启动 Activity → <code>AdKit.startSplash(this)</code></h4>
+          <p>依次检查：隐私 → 远端开关 → 是否配置开屏位 → SDK 初始化；进入库内 <code>AdSplashActivity</code>，曝光结束后按 <code>nextActivity</code> / <code>AdNavigator</code> 回主页。</p>
+        </div>
+      </div>
+      <div class="step">
+        <div>
+          <h4>开屏页内部：网络探测 → 等 SDK → 请求广告</h4>
+          <p>先判权限与网络开关，再并发 HEAD 探测外网；等待总开关最多 1.5s、等待 SDK start；请求预算 4.5s（首次 2.5s、重试 1.5s），失败只对 10003 / 20005 / 40004 重试，reason 228 无填充直接放行。</p>
+        </div>
+      </div>
+      <div class="step">
+        <div>
+          <h4><code>installForegroundSplash()</code> 回前台补开屏</h4>
+          <p>全部 Activity stop 且持续 700ms 才算进入后台（避开旋转重建）；回到前台时按 <code>splashIntervalMins</code>（默认 30s，服务端可覆盖）补一次开屏，此时不重新打开主页。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 怎么跑 ============ -->
+  <section id="run">
+    <h2><span class="num">04</span>怎么跑起来</h2>
+    <p class="sub">这是库工程：能“跑”的是构建、发布和宿主集成，没有可直接安装的 APK。</p>
+
+    <h3 style="font-size:16px;margin:6px 0 12px;">环境准备</h3>
+    <ul class="clean">
+      <li><b>JDK 17</b>（<code>jitpack.yml</code> 指定 openjdk17，模块使用 <code>jvmToolchain(17)</code>）</li>
+      <li><b>Android SDK Platform 37</b>，并在 <code>local.properties</code> 里写好 <code>sdk.dir</code></li>
+      <li>不用手动装 Gradle：wrapper 会拉 <b>Gradle 9.5.1</b></li>
+      <li>首次构建需要能访问 <code>google()</code> / <code>mavenCentral()</code></li>
+    </ul>
+
+    <h3 style="font-size:16px;margin:26px 0 12px;">方式 A：只编译出 AAR</h3>
+    <div class="code">
+      <div class="code-head"><span class="dot"></span>PowerShell · 项目根目录</div>
+<pre><span class="tok-c"># 编译 Release AAR（含 lint 不阻断，lint.abortOnError = false）</span>
+.\gradlew.bat :adkit:assembleRelease
+
+<span class="tok-c"># 产物：adkit\build\outputs\aar\adkit-release.aar</span>
+</pre>
+    </div>
+
+    <h3 style="font-size:16px;margin:26px 0 12px;">方式 B：发布到本地 Maven，给宿主 App 用（推荐自测）</h3>
+    <div class="code">
+      <div class="code-head"><span class="dot"></span>PowerShell · 项目根目录</div>
+<pre><span class="tok-c"># 一条命令发布 4 个 artifact 到 ~/.m2/repository/com/github/jeraypop/</span>
+.\gradlew.bat install
+
+<span class="tok-c"># 等价写法</span>
+.\gradlew.bat :adkit:publishToMavenLocal
+
+<span class="tok-c"># 验证产物（Windows）</span>
+Get-ChildItem "$env:USERPROFILE\.m2\repository\com\github\jeraypop"
+</pre>
+    </div>
+    <div class="note blue">
+      根构建把 <code>install</code> 任务绑定到 <code>:adkit:publishToMavenLocal</code>，
+      JitPack 会优先执行它，所以本地走通就等于 JitPack 能出包。
+    </div>
+
+    <h3 style="font-size:16px;margin:26px 0 12px;">方式 C：在 Android Studio 里打开</h3>
+    <ul class="clean">
+      <li>直接 Open 项目根目录，等待 Gradle Sync；<code>:adkit</code> 会以 Library 模块出现，没有可运行的 Run Configuration。</li>
+      <li>改完代码执行方式 A 或 B，再到已有宿主工程里升级依赖版本验证。</li>
+      <li>调试日志：<code>adb logcat -s AdKit</code>。</li>
+    </ul>
+
+    <h3 style="font-size:16px;margin:26px 0 12px;">方式 D：发版给 JitPack</h3>
+    <div class="code">
+      <div class="code-head"><span class="dot"></span>PowerShell</div>
+<pre><span class="tok-c"># 1) 提升 adkit/build.gradle.kts 里的 version</span>
+<span class="tok-c"># 2) 打 tag 并推送，JitPack 按 tag 构建</span>
+git tag <span class="tok-n">1.0.19</span>
+git push origin <span class="tok-n">1.0.19</span>
+</pre>
+    </div>
+    <p class="sub" style="margin-top:10px;">宿主侧依赖写法：</p>
+    <div class="code">
+      <div class="code-head"><span class="dot"></span>宿主 App · build.gradle.kts</div>
+<pre>repositories {
+    mavenLocal()                        <span class="tok-c">// 本地自测时优先</span>
+    maven(<span class="tok-s">"https://jitpack.io"</span>)
+}
+
+dependencies {
+    implementation(<span class="tok-s">"com.github.jeraypop:AdKit:1.0.18"</span>)
+}
+</pre>
+    </div>
+    <div class="note">
+      <b>注意：</b>库依赖里 <code>appcompat</code> / <code>recyclerview</code> 是 <code>compileOnly</code>，
+      宿主必须自己已有这两个依赖；<code>core-splashscreen</code> 由 POM 以 compile 作用域带入，运行时必须有。
+    </div>
+  </section>
+
+  <!-- ============ 接入示例 ============ -->
+  <section id="integrate">
+    <h2><span class="num">05</span>接入示例</h2>
+    <p class="sub">四步：初始化 → 隐私同意 → 开屏 → 展示各广告位。</p>
+
+    <div class="code">
+      <div class="code-head"><span class="dot"></span>Application.kt</div>
+<pre><span class="tok-k">class</span> App : Application() {
+    <span class="tok-k">override fun</span> onCreate() {
+        <span class="tok-k">super</span>.onCreate()
+
+        AdKit.setup(
+            context = <span class="tok-k">this</span>,
+            config = AdConfig(
+                appId = <span class="tok-s">"你的穿山甲 AppId"</span>,
+                appName = <span class="tok-s">"YourApp"</span>,
+                splashAdId = <span class="tok-s">"开屏代码位"</span>,
+                bannerAdId = <span class="tok-s">"Banner 代码位"</span>,
+                nativeAdId = <span class="tok-s">"信息流代码位"</span>,
+                interstitialAdId = <span class="tok-s">"插屏代码位"</span>,
+                fullScreenAdId = <span class="tok-s">"全屏代码位"</span>,
+                rewardAdId = <span class="tok-s">"激励代码位"</span>,
+                debug = BuildConfig.DEBUG,
+                nextActivity = MainActivity::<span class="tok-k">class</span>.java,
+                <span class="tok-c">// 同一个仓库按文件名区分 App，并行请求四个直链</span>
+                adSwitchUrls = AdConfig.githubSwitchUrls(<span class="tok-s">"xxzladswitch.json"</span>)
+            ),
+            privacyChecker = PrivacyChecker { ctx -&gt;
+                ctx.getSharedPreferences(<span class="tok-s">"app"</span>, MODE_PRIVATE)
+                    .getBoolean(<span class="tok-s">"privacy_agreed"</span>, <span class="tok-k">false</span>)
+            }
+        )
+
+        <span class="tok-c">// 已同意隐私的老用户：进程启动即初始化</span>
+        AdKit.initIfAgreed(<span class="tok-k">this</span>)
+
+        <span class="tok-c">// 回前台补开屏，只在主页生效，进程内注册一次</span>
+        AdKit.installForegroundSplash(<span class="tok-k">this</span>) { activity -&gt; activity <span class="tok-k">is</span> MainActivity }
+    }
+}
+</pre>
+    </div>
+
+    <div class="code">
+      <div class="code-head"><span class="dot"></span>LauncherActivity.kt · 启动页</div>
+<pre><span class="tok-k">override fun</span> onCreate(savedInstanceState: Bundle?) {
+    <span class="tok-k">super</span>.onCreate(savedInstanceState)
+    AdKit.startSplash(<span class="tok-k">this</span>)          <span class="tok-c">// 未同意隐私 / 无开屏位时直接回主页</span>
+}
+
+<span class="tok-c">// 用户刚点“同意隐私政策”时：</span>
+AdKit.onPrivacyAgreed(context)
+</pre>
+    </div>
+
+    <div class="code">
+      <div class="code-head"><span class="dot"></span>广告位调用</div>
+<pre><span class="tok-c">// Banner：容器必须是 FrameLayout，挂上后库内自己去重 / 节流 / 重试</span>
+AdKit.loadBanner(activity, bannerContainer, <span class="tok-k">object</span> : SimpleAdViewListener() {
+    <span class="tok-k">override fun</span> onLoaded() { <span class="tok-c">/* 曝光由 SDK 回调 */</span> }
+    <span class="tok-k">override fun</span> onError(code: Int, message: String?) { bannerContainer.isVisible = <span class="tok-k">false</span> }
+})
+
+<span class="tok-c">// 模板信息流</span>
+AdKit.loadNative(activity, nativeContainer)
+
+<span class="tok-c">// 激励视频：onReward 只会回调一次，在这里发奖</span>
+AdKit.loadReward(activity, <span class="tok-k">object</span> : SimpleRewardAdListener() {
+    <span class="tok-k">override fun</span> onReward() { grant() }
+})
+
+<span class="tok-c">// 插屏 / 全屏</span>
+AdKit.loadInterstitial(activity, listener)
+AdKit.loadFullScreen(activity, listener)
+
+<span class="tok-c">// 页面销毁时释放</span>
+AdKit.destroy()
+</pre>
+    </div>
+  </section>
+
+  <!-- ============ 广告开关 ============ -->
+  <section id="switch">
+    <h2><span class="num">06</span>远端广告开关</h2>
+    <p class="sub">改 JSON 就能在不下发新包的情况下关掉/放开广告，按 App 文件名区分。</p>
+
+    <div class="code">
+      <div class="code-head"><span class="dot"></span>xxzladswitch.json</div>
+<pre>{
+  <span class="tok-s">"adswitch"</span>: <span class="tok-k">true</span>,                 <span class="tok-c">// 全局总开关，所有版本都读它</span>
+  <span class="tok-s">"versionSwitch"</span>: {                <span class="tok-c">// 版本灰度：只对命中 versionCode 的版本生效</span>
+    <span class="tok-s">"versionCode"</span>: <span class="tok-n">400</span>,
+    <span class="tok-s">"switch"</span>: <span class="tok-k">false</span>
+  },
+  <span class="tok-s">"splashIntervalMins"</span>: <span class="tok-n">6</span>         <span class="tok-c">// 回前台补开屏间隔（分钟），0 = 不限制</span>
+}
+</pre>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>地址</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>fastly.jsdelivr.net/gh/…/adkit/xxzladswitch.json</code></td><td>jsDelivr（Fastly），国内可用，约 250~350ms</td></tr>
+          <tr><td><code>gcore.jsdelivr.net/gh/…/adkit/xxzladswitch.json</code></td><td>jsDelivr（Gcore），备用</td></tr>
+          <tr><td><code>raw.githubusercontent.com/…/adkit/xxzladswitch.json</code></td><td>实时无缓存，但国内常被重置</td></tr>
+          <tr><td><code>520821.cn/adkit/xxzladswitch.json</code></td><td>自建镜像站</td></tr>
+          <tr><td><code>purge.jsdelivr.net/gh/用户/仓库@分支/路径</code></td><td>改完 JSON 后 GET 一次，立即清 CDN 缓存</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <ul class="clean" style="margin-top:16px;">
+      <li>四个地址<b>并行请求</b>，谁先解析出含 <code>adswitch</code> 的 JSON 就用谁；全部失败按“开启”处理。</li>
+      <li>jsDelivr 边缘缓存 12 小时、浏览器 7 天；要立刻生效先请求 purge 地址。</li>
+      <li>库内 10 分钟缓存 + ETag 304 复用；遇到 GitHub 限流（剩余 ≤ 2 或 403/429）会按响应头退避。</li>
+      <li>老版本客户端只认 <code>adswitch</code>，不会被 <code>versionSwitch</code> 影响，可安全灰度。</li>
+    </ul>
+  </section>
+
+  <!-- ============ 备注 ============ -->
+  <section id="notes">
+    <h2><span class="num">07</span>几个容易踩的点</h2>
+    <ul class="clean">
+      <li><b>隐私优先：</b>未同意隐私不会 init 广告 SDK；默认 <code>TTCustomController.alist() = false</code>，禁止穿山甲读取已安装应用列表（国内商店审核要求）。</li>
+      <li><b>开屏是独立 Activity：</b>主题透明并接管系统启动页，桌面图标与广告之间不会出现两套不同大小的自绘图标；低版本才自绘品牌页。</li>
+      <li><b>Banner 不重复请求：</b>已加载/加载中直接跳过，同容器 10 秒内不重复请求，失败按 3s、8s 重试两次。</li>
+      <li><b>R8 规则已打包：</b><code>consumer-rules.pro</code> 通过 POM 传给宿主，宿主开 <code>minifyEnabled</code> 也不用再抄穿山甲/优量汇 keep 规则。</li>
+      <li><b>Jetifier 必须开：</b>两个广告 AAR 里仍有旧 support 引用，<code>gradle.properties</code> 已设置 <code>android.enableJetifier=true</code>。</li>
+      <li><b>依赖版本要对齐：</b>POM 里 appcompat 1.7.1、recyclerview 1.4.0、core-splashscreen 1.0.1 与宿主工程保持同一组版本，避免运行时不兼容。</li>
+    </ul>
+  </section>
+
+  <footer>
+    <span>AdKit v1.0.18 · 本文档由源码与构建脚本整理生成</span>
+    <span>包名 com.jeraypop.adkit · 依赖坐标 com.github.jeraypop:AdKit</span>
+  </footer>
+
+</div>
+
+<script>
+  (function () {
+    var links = Array.prototype.slice.call(document.querySelectorAll('.bar nav a'));
+    var sections = links.map(function (a) {
+      return document.querySelector(a.getAttribute('href'));
+    }).filter(Boolean);
+
+    function update() {
+      var pos = window.scrollY + 110;
+      var current = sections[0];
+      sections.forEach(function (s) {
+        if (s.offsetTop <= pos) current = s;
+      });
+      links.forEach(function (a) {
+        a.classList.toggle('active', a.getAttribute('href') === '#' + current.id);
+      });
+    }
+    window.addEventListener('scroll', update, { passive: true });
+    update();
+  })();
+</script>
+
+</body>
+</html>
